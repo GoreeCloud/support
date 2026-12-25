@@ -1,6 +1,7 @@
 # Working on GoreeCloud Support
 
-- No source code before the founder has approved the icon of Support. Documents and artwork may come first.
+- The icons were approved on December 25, 2026 and live in [brand-assets](https://github.com/GoreeCloud/brand-assets/tree/main/products/support). Change no shape or color without a new approval.
+- No screen is built before the founder has approved its drawing.
 - Everything beneath the interface is written in Codi. If Codi lacks something, build it into Codi.
 - Use the report contract of GoreeCloud UI. Do not build a second form.
 - Never write cryptography, a sign-in protocol or encryption.
@@ -21,6 +22,6 @@ Verify: `python3 scripts/check_docs.py`
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.1 |
+| Internal document revision | rev.2 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-25T15:27:23+00:00 |
+| Last edited | 2026-12-25T16:07:55+00:00 |
