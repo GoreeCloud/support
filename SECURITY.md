@@ -1,0 +1,33 @@
+# Security and privacy
+
+> Planned. Nothing here is implemented or tested yet.
+
+## Rules
+1. **Sign-in:** GoreeCloud Identity only. There is no open sign-up. An administrator adds people and helpers, and the server enforces it.
+2. **Access:** people see their own tickets. Helpers see only the apps they are assigned. Private notes never reach the person's view or API.
+3. **Installations are separate.** No address is built in. A missing address switches sending off and offers a file instead. No server is ever a fallback for another.
+4. **Nothing is published automatically.** A person with the right to publish sees the exact public text, with names and evidence removed, and confirms it.
+5. **Security problems** go to a separate private queue that helpers cannot see.
+6. **Attachments** have limits for size and type, are checked for malware, lose their picture metadata, are stored encrypted, and are never opened under the server's own address.
+7. **Reports are untrusted text.** AI and MCP treat them as data and cannot follow instructions inside them.
+8. **Limits** apply to each person, device and address.
+9. **The form without sign-in** can only write. It gives the same answer whether or not an account exists, and its private code cannot be guessed.
+10. **No cryptography of our own.** Proven libraries only.
+
+## Privacy
+- Evidence is deleted 30 days after a ticket closes, and conversations after one year. An administrator can choose other times.
+- A person can delete their evidence at any time and can export their own tickets.
+- Analytics belongs to this app alone, is off, and starts only after someone agrees.
+- Security records are kept apart from tickets.
+- No ads, trackers or paid features. Nothing is sent to GoreeCloud from another installation.
+
+## Report a problem
+
+Use [private vulnerability reporting](https://github.com/GoreeCloud/support/security/advisories/new). Please do not open a public issue for a security problem.
+
+| Document control | Value |
+| --- | --- |
+| Status | Planning |
+| Internal document revision | rev.1 |
+| External document version | 1.0.0 |
+| Last edited | 2026-12-25T15:27:23+00:00 |
