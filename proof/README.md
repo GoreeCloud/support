@@ -15,7 +15,7 @@ A small service in [Codi](https://github.com/GoreeCloud/codi) that keeps made-up
 | How much memory? | 8 MB at the start and 16 MB at most, for 10,000 and also for 40,000 reports. PostgreSQL is not included |
 | How fast? | About 3,900 reports a second with 16 senders, and 99 of 100 within 15 ms. Measured on two processors that also ran PostgreSQL and the senders |
 
-Measured on December 26, 2026 with Codi 0.0.34 (`6571c93`) and PostgreSQL 16.16. The numbers for speed depend on the computer. The test was also tried against five deliberate mistakes in copies of the service and its settings. Four were named by the matching check. With the fifth, a table without a unique request number, no report could be stored at all.
+Measured on December 26, 2026 with Codi 0.0.34 (`6571c93`) and PostgreSQL 16.16. GitHub's computers repeated all of it with PostgreSQL 16.16 and 18.7, with the same result and up to 6,000 reports a second. The numbers for speed depend on the computer. The test was also tried against five deliberate mistakes in copies of the service and its settings. Four were named by the matching check. With the fifth, a table without a unique request number, no report could be stored at all.
 
 ## What it does not show
 
