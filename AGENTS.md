@@ -16,12 +16,13 @@
 - Keep private addresses, device names, real reports and credentials out of this repository. Use made-up data in tests.
 - Never describe a planned feature as working. Update the affected files in `docs/` in the same pull request.
 - `main` is protected. Every change needs a pull request with the `docs` check passing.
+- `proof/` shows that Codi can carry the server. It is not the server. Take lessons from it, but add sign-in, access and audit from the first line of the real one.
 
-Verify: `python3 scripts/check_docs.py`
+Verify: `python3 scripts/check_docs.py`. After a change in `proof/`: `python3 proof/test.py path/to/codi 10000`
 
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.2 |
+| Internal document revision | rev.3 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-25T16:07:55+00:00 |
+| Last edited | 2026-12-26T23:44:58+00:00 |

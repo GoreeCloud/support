@@ -1,6 +1,6 @@
 # Architecture
 
-Planned. Nothing here is built.
+Planned. Nothing here is built, except for a [proof](../proof/README.md) of the server's language.
 
 ## Parts
 
@@ -40,7 +40,7 @@ GoreeCloud UI already defines the [report contract](https://github.com/GoreeClou
 Agreed changes go into GoreeCloud UI, not into a second form: a "help request" type, room for reviewed evidence, and versions of the contract for Android and Qt.
 
 ## Language
-Codi is the default beneath the interface. Its records list web services, PostgreSQL and encrypted connections, and it is not a production language yet. Stage 1 therefore begins with a proof. A missing part is built into Codi. Another language covers a gap only until then, and the gap is recorded.
+Codi is the default beneath the interface. Its records list web services, PostgreSQL and encrypted connections, and it is not a production language yet. Stage 1 therefore began with a [proof](../proof/README.md). It passed on December 26, 2026, so the server will be written in Codi. A missing part is built into Codi. Another language covers a gap only until then, and the gap is recorded.
 
 No engine is imported. If one is proposed, its answer to "can it be rewritten in Codi?" is written here.
 
@@ -67,6 +67,6 @@ Everything exports as Markdown and JSON with attachments, and imports again.
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.1 |
+| Internal document revision | rev.2 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-25T15:27:23+00:00 |
+| Last edited | 2026-12-26T23:44:58+00:00 |

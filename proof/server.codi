@@ -1,0 +1,119 @@
+// A proof, not the product: can Codi carry the Support Server? See README.md in this folder.
+// It stores reports in PostgreSQL, exactly as they were sent, and gives a receipt only for what is stored.
+// SPDX-License-Identifier: AGPL-3.0-only
+use std.hash
+use std.http
+use std.json
+use std.net
+use std.postgres
+use std.sql
+
+const LARGEST = 65536
+const PAGE = 200
+
+fn no(status: Int, why: Text) -> http.Response = http.json(json.Json.Object([json.field("error", json.Json.Text(why))])).with_status(status)
+
+// A request number: 8-4-4-4-12 digits from 0 to f.
+fn is_number(t: Text) -> Bool {
+    if t.len != 36 { return false }
+    for at in 0..36 {
+        let b = t.byte(at)
+        let dash = at == 8 or at == 13 or at == 18 or at == 23
+        if dash != (b == 45) { return false }
+        if not dash and not (b >= 48 and b <= 57 or b >= 97 and b <= 102) { return false }
+    }
+    return true
+}
+
+struct Report { kind: Text, app: Text }
+
+fn word(j: json.Json, name: Text, most: Int) -> Text! {
+    let value = try j.get(name).or_fail("`{name}` is missing")
+    match value {
+        Text(t) => {
+            if t.trim() == "" { fail "`{name}` is empty" }
+            if t.len > most { fail "`{name}` is too long" }
+            if t.contains("\0") { fail "`{name}` holds a character that is not text" }
+            return t
+        }
+        _ => fail "`{name}` has to be text"
+    }
+}
+
+fn read(body: Text) -> Report! {
+    let j = json.parse(body) catch { fail "this is not a report" }
+    let kind = try word(j, "kind", 20)
+    if not ["bug", "help", "idea", "security"].contains(kind) { fail "`kind` is not known" }
+    let words = try word(j, "words", 20000)
+    return Report { kind: kind, app: try word(j, "app", 60) }
+}
+
+fn receipt(request: Text, row: sql.Row) -> json.Json! = json.Json.Object([
+    json.field("request", json.Json.Text(request)),
+    json.field("ticket", json.Json.Number(try row.int("id"))),
+    json.field("sha256", json.Json.Text(try row.text("digest"))),
+    json.field("received", json.Json.Text(try row.text("received")))
+])
+
+// The same request number always gives the same ticket. With other words it is refused.
+fn store(db: postgres.Database, request: Text, body: Text) -> http.Response! {
+    let report = read(body) catch why { return no(400, why) }
+    let digest = hash.sha256(body)
+    let new = try db.first("insert into tickets (request, kind, app, digest, report) values ({request}::uuid, {report.kind}, {report.app}, {digest}, {sql.bytes(body)}) on conflict (request) do nothing returning id, digest, received")
+    match new {
+        Some(row) => return http.json(try receipt(request, row)).with_status(201)
+        None => {}
+    }
+    let old = try (try db.first("select id, digest, received from tickets where request = {request}::uuid")).or_fail("a ticket is gone")
+    if try old.text("digest") != digest { return no(409, "this request number was used for another report") }
+    return http.json(try receipt(request, old))
+}
+
+fn page(db: postgres.Database, after: Int) -> http.Response! {
+    var out: List[json.Json] = []
+    for row in try db.rows("select id, request::text as request, digest, received from tickets where id > {after} order by id limit {PAGE}") {
+        out.push(try receipt(try row.text("request"), row))
+    }
+    return http.json(json.Json.List(out))
+}
+
+fn answer(db: postgres.Database, key: Text, r: http.Request) -> http.Response! {
+    if r.path == "/health" { return http.plain("ok\n") }
+    if hash.sha256(r.header("authorization").otherwise("")) != key { return no(401, "sign in first") }
+    if r.path == "/reports" and r.method == "GET" {
+        let after = r.param("after").otherwise("0").parse_int() catch { return no(400, "`after` has to be a number") }
+        return page(db, after)
+    }
+    if not r.path.starts_with("/reports/") { return no(404, "there is nothing here") }
+    let request = r.path.slice(9, r.path.len)
+    if not is_number(request) { return no(400, "this is not a request number") }
+    if r.method == "PUT" { return store(db, request, r.body) }
+    if r.method != "GET" { return no(405, "this is not possible here") }
+    let row = match try db.first("select id, digest, received, report from tickets where request = {request}::uuid") {
+        Some(row) => row
+        None => return no(404, "this report did not arrive")
+    }
+    if r.param("receipt").is_some() { return http.json(try receipt(request, row)) }
+    return http.reply(200, "application/json", try row.bytes("report")).with_header("X-Content-Type-Options", "nosniff")
+}
+
+fn needed(name: Text) -> Text! uses env = try env_var(name).or_fail("set {name}")
+
+fn main() -> ! uses io, net, clock, env {
+    var to = postgres.at("127.0.0.1", "support_proof", "support_proof").with_password(secret(try needed("PROOF_PASSWORD")))
+    to.port = try (try needed("PROOF_DATABASE_PORT")).parse_int()
+    to.plain = true // Only ever on the same computer.
+    let key = hash.sha256("Bearer " + try needed("PROOF_KEY"))
+    try postgres.open(to, fn(db) -> ! {
+        let steps = try db.upgrade([
+            "create table tickets (id bigint generated always as identity primary key, request uuid not null unique, kind text not null check (kind in ('bug', 'help', 'idea', 'security')), app text not null, digest text not null, received timestamptz not null default clock_timestamp(), report bytea not null)"
+        ])
+        var how = http.on(try env_var("PROOF_PORT").otherwise("0").parse_int())
+        how.body = LARGEST
+        try net.listen(how.place, fn(l) -> ! {
+            print("port {l.port}")
+            try http.serve_at(l, how, fn(r) = answer(db, key, r), fn(why) { print_error("trouble: {why}") })
+        })
+    })
+    print("ended")
+}
