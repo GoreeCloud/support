@@ -5,7 +5,7 @@ A stage ends when its gate passes, never on a date or after a number of days.
 | Stage | What gets built | Gate | Status |
 | --- | --- | --- | --- |
 | 0. Foundation | Icon in four versions, drawings, threat model, license audit, agreement with GoreeCloud UI | The icon and drawings are approved, every open risk has an owner, and one report format is agreed | Current |
-| 1. Core | A Codi proof, then the server: sign-in, tickets, receipts, export | 10,000 synthetic reports are stored and returned without loss. A stranger is refused. One person cannot read another's ticket | Not started |
+| 1. Core | A Codi proof, then the server: sign-in, tickets, receipts, export | 10,000 synthetic reports are stored and returned without loss. A stranger is refused. One person cannot read another's ticket | The [Codi proof](../proof/README.md) passed. The server is not started |
 | 2. First report | Android and web kit, preview, redaction on the device, outbox. One Android app and one web app go first | A family member reports a problem without help in under 60 seconds, and planted secrets never arrive | Not started |
 | 3. Desk | Queue on Android and the web, private notes, merge and split, saved views, known issues, articles | Every new GoreeCloud report is handled in it from start to close, and none has to be handled elsewhere | Not started |
 | 4. Fixed for you | Fix links, version check, confirmation, Already known | A real bug goes from report to a confirmed fix on the reporter's own device | Not started |
@@ -21,6 +21,6 @@ A stage ends when its gate passes, never on a date or after a number of days.
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.1 |
+| Internal document revision | rev.2 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-25T15:27:23+00:00 |
+| Last edited | 2026-12-26T23:44:58+00:00 |
