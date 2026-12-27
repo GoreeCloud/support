@@ -1,5 +1,9 @@
 # Changelogs
 
+## December 26, 2026 — one report format
+- Agreed on [version 3 of the report format](https://github.com/GoreeCloud/gc-ui/blob/main/docs/UNIVERSAL_SUPPORT.md#report-format-version-3) with GoreeCloud UI, in its [pull request 388](https://github.com/GoreeCloud/gc-ui/pull/388). The web, Android and Qt give the same bytes for the same report.
+- The server gets the same examples as its first test. The small [proof](../proof/README.md) still uses a simpler format of its own.
+
 ## December 26, 2026 — threat model
 - Added the [threat model](THREAT-MODEL.md): 10 borders, 44 threats, a protection and a test for each, and what stays even if all of it works.
 - Found while writing it: request numbers have to belong to one person. The proof has one list for everybody, which would tell that somebody else used a number. The real server must not copy that.
@@ -23,6 +27,6 @@ No version was ever released.
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.4 |
+| Internal document revision | rev.5 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T04:36:59+00:00 |
+| Last edited | 2026-12-27T05:13:49+00:00 |

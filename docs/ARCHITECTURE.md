@@ -33,11 +33,18 @@ GoreeCloud UI already defines the [report contract](https://github.com/GoreeClou
 | Diagnostics and attachments start unselected | The same, with redaction before the preview |
 | Only the reviewed report is handed over, once | The server stores exactly those bytes under the report's request number |
 | Success needs a verified receipt | The receipt names the request, the destination and the ticket number |
-| No silent retry after an unclear result | The kit asks for the request number first. Sending it twice gives the same ticket |
+| No silent retry after an unclear result | The kit asks for the request number first, and sends the same bytes again only after a clear no. Sending it twice gives the same ticket |
 | A private report never becomes public as a fallback | Publishing is a separate action in Support Desk |
 | No storage by the interface itself | The outbox belongs to the kit, is encrypted, and is used only after the person confirms |
 
-Agreed changes go into GoreeCloud UI, not into a second form: a "help request" type, room for reviewed evidence, and versions of the contract for Android and Qt.
+**The report format is agreed.** [Version 3](https://github.com/GoreeCloud/gc-ui/blob/main/docs/UNIVERSAL_SUPPORT.md#report-format-version-3) has been in GoreeCloud UI since December 26, 2026, for the web, Android and Qt. It has help requests, private security reports and room for pictures and a log. Later changes go there too, never into a second form.
+
+What the server has to do with it:
+
+- Read the report strictly, encode it again, and refuse it if a single byte differs. The [examples](https://github.com/GoreeCloud/gc-ui/blob/main/lab/support/examples.json) of the format are its first test.
+- Answer with exactly the receipt of the format. `reference` is the ticket number and `sha256` belongs to the report as it came.
+- Give the receipt only when the report and every file named in it are stored.
+- Answer a question about a request number that this person never used by naming the number and the destination, with the status `unknown`.
 
 ## Language
 Codi is the default beneath the interface. Its records list web services, PostgreSQL and encrypted connections, and it is not a production language yet. Stage 1 therefore began with a [proof](../proof/README.md). It passed on December 26, 2026, so the server will be written in Codi. A missing part is built into Codi. Another language covers a gap only until then, and the gap is recorded.
@@ -67,6 +74,6 @@ Everything exports as Markdown and JSON with attachments, and imports again.
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.2 |
+| Internal document revision | rev.3 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-26T23:44:58+00:00 |
+| Last edited | 2026-12-27T05:13:49+00:00 |
