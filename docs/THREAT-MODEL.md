@@ -104,16 +104,16 @@ It is off until an administrator turns it on.
 
 | # | What could happen | What stops it | The test | Stage |
 | --- | --- | --- | --- | --- |
-| 30 | A receipt is given for something that is not stored | The receipt is written from what PostgreSQL has confirmed on disk. **Shown by the proof** for a killed service and a killed database | The proof again with the real server, and a real power cut on a test computer | S1 |
+| 30 | A receipt is given for something that is not stored | The receipt is written from what PostgreSQL has confirmed on disk. **Shown by the server's test** for a killed server, a killed database and 100 power cuts of a played disk | The same again at every change, and a real power cut on a test computer | S1 |
 | 31 | A report is made to attack the database or the reader of JSON | Values are never put into a question as text. Sizes, depth and double names are limited. **Partly shown by the proof** | The refusals of the proof, and random damaged input for hours | S1 |
 | 32 | Somebody changes the record of who did what | The server's own database account may add to it and never change or delete. Old network addresses are removed by a separate job after 30 days. A change that cannot be recorded is not made | Try to change it with the server's own account. Make recording fail and try a change | S1 |
-| 33 | A stolen backup or disk is read | Files are encrypted with a proven library before they are stored, and backups are encrypted. The key is not in the backup | Restore without the key. Search the raw files for planted words | S1 |
-| 34 | Deleted evidence lives on | It is gone at once from the server and from the search. It stays in backups until those are replaced, and the privacy page says for how long | Delete, search everywhere, then restore an old backup: the deletion is done again | S1 |
+| 33 | A stolen backup or disk is read | Files are encrypted with a proven library before they are stored, and backups are encrypted. The key is not in the backup | **Done in the server's test.** Restore without the key. Search the raw files for planted words | S1 |
+| 34 | Deleted evidence lives on | It is gone at once from the server and from the search. It stays in backups until those are replaced, and the privacy page says for how long | **Done in the server's test.** Delete, search everywhere, then restore an old backup: the deletion is [done again](BACKUP.md#restore) | S1 |
 | 35 | Logs, notices or errors say too much | Logs hold numbers and states, never words, names or keys. A notice says "There is a reply" and nothing more. **Partly shown by the proof** | Planted words in each field, then a search through logs, notices and errors | S1 |
 | 36 | A private report becomes a public issue | Publishing is a separate right with its own page. It shows the exact public text, starts empty of names and evidence, and never happens as a way out of an error. Security reports cannot be published | Let every step fail. Nothing is public | S3 |
 | 37 | The server is told to visit an address inside the network | It never opens an address from a report. Only an administrator sets the addresses of other services | Reports full of addresses. No request leaves | S1 |
 | 38 | Support shows "healthy" when it does not know | A missing answer is shown as unknown | Turn Mesh off, slow it down, and let it answer nonsense | S4, S5 |
-| 39 | An import brings a harmful archive | Limits for number, size and depth. Names never decide where a file goes. Imported text and files pass the same checks as new ones | Archives that leave their folder or grow without end | S1 |
+| 39 | An import brings a harmful archive | Limits for number, size and depth. Names never decide where a file goes. Imported text and files pass the same checks as new ones | **Done in the server's test.** Folders with changed, missing, made-up and linked files bring back nothing at all | S1 |
 | 40 | Too many requests stop everything | Limits for each person, device, service and address. A crash loop in one app counts as one ticket and cannot hide other people's reports | A burst of 1,000 reports, and one app that crashes without end | S1, S4 |
 
 ### Building and separate installations (borders 9 and 10)
@@ -122,7 +122,7 @@ It is off until an administrator turns it on.
 | --- | --- | --- | --- | --- |
 | 41 | Reports from another installation reach GoreeCloud, or the other way round | No address is built in. Without one, sending is off and a file can be saved | Search each build for addresses. Install one from nothing and watch the network | S1, S2 |
 | 42 | A library or build tool is harmful or outdated | As few as possible, fixed versions with checksums, checked for known faults at every change. Releases are signed and list their parts | A build from the same source gives the same parts. A library with a known fault stops the build | S1 |
-| 43 | A new server is open before it is set up | It listens only on its own computer until setup is finished. Setup needs a one-time code from the server itself, and its key and password have no default | Ask a new server from another computer. Use the setup code twice | S1 |
+| 43 | A new server is open before it is set up | It listens only on its own computer until setup is finished. Setup needs a one-time code from the server itself, and its key and password have no default | **Done in the server's test.** Look at which address it listens. Use the setup code twice, and at the same moment | S1 |
 | 44 | An update breaks access rules without anybody noticing | The tests on this page run at every change, not once | Remove one rule on purpose. The change is refused | S1 |
 
 ## What stays, even if all of this works
@@ -143,6 +143,6 @@ With every new border, kind of file, role, connected service or right for an AI.
 | Document control | Value |
 | --- | --- |
 | Status | Plan; nothing built |
-| Internal document revision | rev.5 |
+| Internal document revision | rev.6 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T13:41:24+00:00 |
+| Last edited | 2026-12-27T14:27:02+00:00 |

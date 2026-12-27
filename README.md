@@ -8,7 +8,7 @@ A self-hosted support desk and bug reporter in one. People report a problem, ask
 
 It is free and open source. There are no ads, trackers or paid features, and AI is optional and off.
 
-> **In development.** The core of the [server](server/README.md) exists and passes its tests with a stand-in for GoreeCloud Identity. It runs nowhere yet. There is no app and no release to use.
+> **In development.** The core of the [server](server/README.md) exists and passes its tests, also with the real GoreeCloud Identity in throwaway realms. It runs nowhere yet. There is no app and no release to use.
 
 ## What will set it apart
 
@@ -52,6 +52,6 @@ Your Support will use your own server, names, keys and accounts. No GoreeCloud a
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.5 |
+| Internal document revision | rev.6 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T06:08:49+00:00 |
+| Last edited | 2026-12-27T14:31:44+00:00 |

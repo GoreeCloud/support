@@ -63,7 +63,7 @@ No engine is imported. If one is proposed, its answer to "can it be rewritten in
 | Article | Text, app, versions, who may read it |
 | Change record | Who did what and when. It cannot be edited |
 
-Everything exports as Markdown and JSON with attachments, and imports again.
+Everything exports as Markdown and JSON with attachments, and [imports again](BACKUP.md#take-everything-out).
 
 ## Rules that hold everywhere
 - Every change goes through the same checks, whether it comes from an app, the desk, the command line, the API, MCP or AI.
@@ -74,6 +74,6 @@ Everything exports as Markdown and JSON with attachments, and imports again.
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.4 |
+| Internal document revision | rev.5 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T06:08:49+00:00 |
+| Last edited | 2026-12-27T14:27:02+00:00 |

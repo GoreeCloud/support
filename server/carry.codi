@@ -1,0 +1,342 @@
+// Takes everything out of Support into a folder, as files that people and programs can read, and brings it back into an empty one.
+// What comes back passes the same checks as something new: whoever made the folder is not trusted.
+// SPDX-License-Identifier: AGPL-3.0-only
+use picture
+use report
+use store
+use std.files
+use std.hash
+use std.json
+use std.postgres
+use std.sql
+
+const FORMAT = "goreecloud-support-export"
+const VERSION = 1
+const TICKETS_AT_ONCE = 50
+const CHANGES_IN_A_FILE = 1000
+const LARGEST = 100000000
+
+pub struct Count { pub people: Int, pub tickets: Int, pub files: Int, pub changes: Int }
+pub fn Count.text(c: Count) -> Text = "{c.tickets} tickets, {c.files} files, {c.people} people and {c.changes} changes"
+
+// ---- out ----
+
+// Everything is from the same moment, also while the server goes on working. `complete.json` comes last: without it, something is
+// missing. Only the user who starts this can open the folder.
+pub fn out(db: postgres.Database, at: store.Place, folder: Text) -> Count! uses fs.read, fs.write {
+    if not try files.make_folder(folder) { fail "there is a folder with this name already; an export needs a new one" }
+    for n in ["tickets", "files", "changes"] { let new = try files.make_folder("{folder}/{n}") }
+    try db.change(fn(t) = store.on_the_server(t, "exported", "everything"))
+    return db.change(fn(t) -> Count! {
+        // Waits for a moment that fits together, and then disturbs nobody and is never done again.
+        for l in ["set local transaction_deferrable = on", "set local transaction_read_only = on"] { let set = try t.run(sql.raw(l)) }
+        var c = Count { people: 0, tickets: 0, files: 0, changes: 0 }
+        var list: List[json.Json] = []
+        var people: List[json.Json] = []
+        for r in try t.rows("select id, issuer, subject, name, role, since, coalesce((select string_agg(product, ',' order by product) from helps where person = p.id), '') as products from people p order by id") {
+            var one = try told(r, ["id"], ["issuer", "subject", "name", "role", "since"])
+            one.push(json.field("products", json.texts((try r.text("products")).split(",").filter(fn(p) = p != ""))))
+            people.push(json.Json.Object(one))
+        }
+        c.people = people.len
+        list.push(try put(folder, "people.json", json.write(json.Json.List(people), 1)))
+        var after = 0
+        while true {
+            let rows = try t.rows("select t.id, t.owner, t.turn, t.request::text as request, t.kind, t.product, t.title, t.digest, t.state, t.reason, t.received, t.changed, t.emptied, t.outside_name, t.code, t.report, p.name, p.role from tickets t join people p on p.id = t.owner where t.id > {after} order by t.id limit {TICKETS_AT_ONCE}")
+            if rows.len == 0 { break }
+            for r in rows {
+                after = try r.int("id")
+                let words = try r.bytes("report")
+                var one = try told(r, ["id", "owner", "turn"], ["request", "kind", "product", "title", "digest", "state", "reason", "received", "changed", "emptied", "outside_name", "code"])
+                one.push(json.field("report", if words == "" { json.Json.Null } else { json.Json.Text(words) }))
+                var evidence: List[json.Json] = []
+                for e in try t.rows("select place, size, kind, mime, sha256, label, removed, file from evidence where ticket = {after} order by place") {
+                    evidence.push(json.Json.Object(try told(e, ["place", "size"], ["kind", "mime", "sha256", "label", "removed"])))
+                    match try e.maybe_int("file") {
+                        Some(id) => {
+                            c.files += 1
+                            let path = place_of(try e.text("sha256"), try e.text("mime"))
+                            if not try files.exists("{folder}/{path}") { try files.replace("{folder}/{path}", try store.whole_file(t, at, id)) }
+                        }
+                        None => {}
+                    }
+                }
+                one.push(json.field("evidence", json.Json.List(evidence)))
+                for box in ["messages", "notes"] {
+                    var all: List[json.Json] = []
+                    let support = if box == "messages" { "m.support" } else { "true as support" }
+                    for m in try t.rows(sql.raw("select m.id, m.author, m.request::text as request, m.text, m.at, p.name, {support} from {box} m join people p on p.id = m.author where m.ticket = ").add("{after} order by m.id")) {
+                        var said = try told(m, ["id", "author"], ["name", "request", "text", "at"])
+                        if box == "messages" { said.push(json.field("support", json.Json.Bool(try m.bool("support")))) }
+                        all.push(json.Json.Object(said))
+                    }
+                    one.push(json.field(box, json.Json.List(all)))
+                }
+                let ticket = json.Json.Object(one)
+                list.push(try put(folder, "tickets/{after}.json", json.write(ticket, 1)))
+                try files.replace("{folder}/tickets/{after}.md", try page(ticket, try r.maybe_text("name"), try r.text("role") == "outside"))
+                c.tickets += 1
+            }
+        }
+        after = 0
+        while true {
+            var part: List[json.Json] = []
+            for r in try t.rows("select id, who, ticket, about, at, address, what, old, new from changes where id > {after} order by id limit {CHANGES_IN_A_FILE}") {
+                after = try r.int("id")
+                part.push(json.Json.Object(try told(r, ["id", "who", "ticket", "about"], ["at", "address", "what", "old", "new"])))
+            }
+            if part.len == 0 { break }
+            c.changes += part.len
+            list.push(try put(folder, "changes/{after}.json", json.write(json.Json.List(part), 1)))
+        }
+        try files.replace("{folder}/README.md", ABOUT)
+        try files.replace("{folder}/complete.json", json.write(json.Json.Object([json.field("format", json.Json.Text(FORMAT)), json.field("version", json.Json.Number(VERSION)), json.field("support", json.Json.Text(at.id)),
+            json.field("people", json.Json.Number(c.people)), json.field("tickets", json.Json.Number(c.tickets)), json.field("files", json.Json.Number(c.files)), json.field("changes", json.Json.Number(c.changes)), json.field("parts", json.Json.List(list))]), 1))
+        return c
+    })
+}
+const ABOUT = embed("export.txt")
+
+fn told(r: sql.Row, numbers: List[Text], texts: List[Text]) -> List[json.Field]! {
+    var one: List[json.Field] = []
+    for n in numbers { one.push(json.field(n, match try r.maybe_int(n) { Some(x) => json.Json.Number(x), None => json.Json.Null })) }
+    for n in texts { one.push(json.field(n, match try r.maybe_text(n) { Some(x) => json.Json.Text(x), None => json.Json.Null })) }
+    return one
+}
+fn put(folder: Text, path: Text, data: Text) -> json.Json! uses fs.write {
+    try files.replace("{folder}/{path}", data)
+    return json.Json.Object([json.field("path", json.Json.Text(path)), json.field("sha256", json.Json.Text(hash.sha256(data)))])
+}
+fn place_of(sum: Text, mime: Text) -> Text = "files/{sum}.{match mime { "image/png" => "png", "image/jpeg" => "jpg", "image/webp" => "webp", _ => "txt" }}"
+
+// ---- the page of a ticket, for people ----
+
+fn page(t: json.Json, name: Text?, outside: Bool) -> Text! {
+    let says = fn(n: Text) = report.text_in(t, n)
+    var out = "# Ticket {report.number_in(t, "id")}: {calm(says("title").otherwise(""))}\n\n"
+    let from = if outside { says("outside_name").otherwise("nobody gave a name") + " (written in the form without sign-in; nobody knows who it was)" } else { name.otherwise("without a name") }
+    for l in [Line { name: "Kind", text: says("kind") }, Line { name: "App", text: says("product") }, Line { name: "State", text: says("state") }, Line { name: "Reason", text: says("reason") }, Line { name: "From", text: Option.Some(from) }, Line { name: "Received", text: says("received") }, Line { name: "Last change", text: says("changed") }, Line { name: "Words deleted", text: says("emptied") }] {
+        match l.text { Some(x) => out += "- **{l.name}:** {calm(x)}\n", None => {} }
+    }
+    match says("report") {
+        Some(words) => {
+            let r = try json.parse(words)
+            for part in ["fields", "steps", "context", "device"] { show(var out, part, r.get(part).otherwise(json.Json.Null), 2) }
+        }
+        None => {}
+    }
+    match t.get("evidence").otherwise(json.Json.Null) {
+        List(all) => {
+            if all.len > 0 { out += "\n## files\n\n" }
+            for e in all {
+                let label = calm(report.text_in(e, "label").otherwise(report.text_in(e, "kind").otherwise("")))
+                let where = place_of(report.text_in(e, "sha256").otherwise(""), report.text_in(e, "mime").otherwise(""))
+                out += if report.text_in(e, "removed").is_some() { "- {label} (deleted)\n" } else { "- [{label}](../{where})\n" }
+            }
+        }
+        _ => {}
+    }
+    for box in ["messages", "notes"] {
+        match t.get(box).otherwise(json.Json.Null) {
+            List(all) => {
+                if all.len > 0 { out += "\n## {if box == "notes" { "private notes" } else { box }}\n" }
+                for m in all {
+                    let side = if box == "notes" or m.get("support") == Option.Some(json.Json.Bool(true)) { "Support" } else { "The person" }
+                    out += "\n**{side}{match report.text_in(m, "name") { Some(n) => ", " + calm(n), None => "" }}, {calm(report.text_in(m, "at").otherwise(""))}**\n\n{quote(report.text_in(m, "text").otherwise(""))}\n"
+                }
+            }
+            _ => {}
+        }
+    }
+    return out
+}
+struct Line { name: Text, text: Text? }
+// Whatever a report holds, with its names as headings.
+fn show(var out: Text, name: Text, j: json.Json, depth: Int) {
+    match j {
+        Null => {}
+        Text(t) => out += "\n{heading(depth)} {calm(name)}\n\n{quote(t)}\n"
+        Object(l) => {
+            if l.len == 0 { return }
+            out += "\n{heading(depth)} {calm(name)}\n"
+            for f in l { show(var out, f.name, f.value, depth + 1) }
+        }
+        List(l) => {
+            if l.len == 0 { return }
+            out += "\n{heading(depth)} {calm(name)}\n"
+            for i in 0..l.len { show(var out, "{i + 1}", l[i], depth + 1) }
+        }
+        _ => out += "\n{heading(depth)} {calm(name)}\n\n{json.write(j, 0)}\n"
+    }
+}
+fn heading(depth: Int) -> Text = "######".slice(0, if depth < 6 { depth } else { 6 })
+fn quote(t: Text) -> Text = "> " + calm(t).split("\n").join("  \n> ")
+// Somebody else's words stay words. Without this, opening the page could load a picture from somewhere and tell who reads it.
+fn calm(t: Text) -> Text {
+    if not SIGNS.chars().any(fn(c) = t.contains(c)) { return t }
+    var out: List[Text] = []
+    for c in t.chars() { out.push(if SIGNS.contains(c) { "\\" + c } else { c }) }
+    return out.join("")
+}
+const SIGNS = "\\`*_\{\}[]<>#|!~&"
+
+test "words stay words" {
+    expect calm("![x](https://a.example/b.png) <img> &lt;") == "\\!\\[x\\](https://a.example/b.png) \\<img\\> \\&lt;"
+    expect quote("a\n# b") == "> a  \n> \\# b"
+}
+
+// ---- back ----
+
+// Only into an empty Support, and all of it or nothing. The numbers stay the same, so receipts and links stay true.
+pub fn back(db: postgres.Database, at: store.Place, folder: Text) -> Count! uses fs.read, random {
+    for n in ["tickets", "files", "changes"] { if (try files.info("{folder}/{n}")).kind != files.Kind.Folder { fail "`{n}` has to be a folder" } }
+    if not try files.exists("{folder}/complete.json") { fail "this export is not complete: its last file is missing" }
+    let all = json.parse((try files.read("{folder}/complete.json", LARGEST)).data) catch why { fail "complete.json: {why}" }
+    if report.text_in(all, "format") != Option.Some(FORMAT) { fail "this is not an export of GoreeCloud Support" }
+    if report.number_in(all, "version") != VERSION { fail "this export belongs to another version" }
+    return db.change(fn(t) -> Count! {
+        let alone = try t.run("lock table people, tickets, files, changes in access exclusive mode")
+        if (try t.first("select 1 as x where exists (select from people where role <> 'outside') or exists (select from tickets) or exists (select from files)")).is_some() { fail "there is something in this Support already; an export comes back into an empty one only" }
+        let gone = try t.run("delete from people")
+        var c = Count { people: 0, tickets: 0, files: 0, changes: 0 }
+        for p in try listed(all, "parts", 10000000) {
+            let path = report.text_in(p, "path").otherwise("")
+            let n = number_of(path)
+            if path != "people.json" and (n < 1 or path != "tickets/{n}.json" and path != "changes/{n}.json") { fail "an export has no file with this name" }
+            let data = (try files.read("{folder}/{path}", LARGEST)).data
+            if Option.Some(hash.sha256(data)) != report.text_in(p, "sha256") { fail "{path} was changed after the export" }
+            let j = json.parse(data) catch why { fail "{path}: {why}" }
+            part(t, at, folder, path, n, j, var c) catch why { fail "{path}: {why}" }
+        }
+        for n in ["people", "tickets", "files", "changes"] {
+            let is = match n { "people" => c.people, "tickets" => c.tickets, "files" => c.files, _ => c.changes }
+            if is != report.number_in(all, n) { fail "the number of {n} is not the one that was exported" }
+        }
+        if (try t.rows("select id from people where role = 'outside'")).len != 1 { fail "the entry for the form without sign-in is missing" }
+        for n in ["people", "tickets", "messages", "notes", "changes"] { let next = try t.rows(sql.raw("select setval(pg_get_serial_sequence('{n}', 'id'), max(id)) as x from {n} having count(*) > 0")) }
+        try store.on_the_server(t, "imported", c.text())
+        return c
+    })
+}
+fn part(t: postgres.Database, at: store.Place, folder: Text, path: Text, n: Int, j: json.Json, var c: Count) -> ! uses fs.read, random {
+    if path.starts_with("tickets/") {
+        if report.number_in(j, "id") != n { fail "this is another ticket" }
+        try ticket(t, at, folder, n, j, var c)
+        c.tickets += 1
+        return
+    }
+    let list = match j { List(l) => l, _ => fail "this is not a list" }
+    if path == "people.json" {
+        for p in list {
+            let id = try id_in(p, "id")
+            let done = try t.run("insert into people (id, issuer, subject, name, role, since) overriding system value values ({id}, {try need(p, "issuer", 500, true)}, {try need(p, "subject", 255, true)}, {try maybe(p, "name", 500, false)}, {try need(p, "role", 20, false)}, {try when(p, "since")}::timestamptz)")
+            for h in try listed(p, "products", 200) {
+                let product = match h { Text(x) => x, _ => fail "a product has a name" }
+                if not report.is_name(product) { fail "a product has a name" }
+                let helps = try t.run("insert into helps (person, product) values ({id}, {product})")
+            }
+            c.people += 1
+        }
+        return
+    }
+    for x in list {
+        let done = try t.run("insert into changes (id, at, who, address, ticket, about, what, old, new) overriding system value values ({try id_in(x, "id")}, {try when(x, "at")}::timestamptz, {try maybe_id(x, "who")}, {try maybe(x, "address", 100, false)}, {try maybe_id(x, "ticket")}, {try maybe_id(x, "about")}, {try need(x, "what", 100, false)}, {try maybe(x, "old", 10000, false)}, {try maybe(x, "new", 10000, false)})")
+        c.changes += 1
+    }
+}
+fn ticket(t: postgres.Database, at: store.Place, folder: Text, n: Int, j: json.Json, var c: Count) -> ! uses fs.read, random {
+    let owner = try id_in(j, "owner")
+    let kind = try need(j, "kind", 40, false)
+    let product = try maybe(j, "product", 40, false)
+    let title = try need(j, "title", 1000, true)
+    let digest = try need(j, "digest", 64, false)
+    if not report.is_sum(digest) { fail "the checksum is missing" }
+    let emptied = try maybe_when(j, "emptied")
+    let words = match j.get("report").otherwise(json.Json.Null) { Text(x) => Option.Some(x), Null => Option.None, _ => fail "the report has to be text" }
+    if words.is_some() == emptied.is_some() { fail "a report is there until its words are deleted" }
+    let evidence = try listed(j, "evidence", 100)
+    match words {
+        Some(w) => {
+            let r = try report.read(w)
+            if hash.sha256(w) != digest { fail "the report was changed" }
+            if r.kind != kind or r.product != product or r.title != title or r.evidence.len != evidence.len { fail "the ticket does not fit its report" }
+            for i in 0..evidence.len {
+                let e = r.evidence[i]
+                if report.text_in(evidence[i], "kind") != Option.Some(e.kind) or report.text_in(evidence[i], "mime") != Option.Some(e.mime) or report.number_in(evidence[i], "size") != e.size or report.text_in(evidence[i], "sha256") != Option.Some(e.sha256) or report.text_in(evidence[i], "label") != e.label { fail "a file does not fit the report" }
+            }
+        }
+        None => if title != "" { fail "a ticket without words has no title" }
+    }
+    let code = try maybe(j, "code", 64, false)
+    match code { Some(x) => if not report.is_sum(x) { fail "this is not the checksum of a code" }, None => {} }
+    let done = try t.run("insert into tickets (id, owner, request, kind, product, title, digest, report, state, reason, turn, received, changed, emptied, outside_name, code) overriding system value values ({n}, {owner}, {try request_in(j)}::uuid, {kind}, {product}, {title}, {digest}, {sql.bytes(words.otherwise(""))}, {try need(j, "state", 20, false)}, {try maybe(j, "reason", 40, false)}, {try id_in(j, "turn")}, {try when(j, "received")}::timestamptz, {try when(j, "changed")}::timestamptz, {emptied}::timestamptz, {try maybe(j, "outside_name", 80, false)}, {code})")
+    for i in 0..evidence.len {
+        let e = evidence[i]
+        if report.number_in(e, "place") != i + 1 { fail "the files are not in order" }
+        let sort = try need(e, "kind", 20, false)
+        let mime = try need(e, "mime", 40, false)
+        let sum = try need(e, "sha256", 64, false)
+        if not report.is_sum(sum) { fail "a file needs its checksum" }
+        let size = report.number_in(e, "size")
+        let most = try report.most_for(sort, mime)
+        if size < 1 or size > most { fail "the size of a file is not accepted" }
+        let removed = try maybe_when(e, "removed")
+        var file: Int? = Option.None
+        if not removed.is_some() {
+            // The name is made from the checksum. What the export says about names is never used.
+            let data = (try files.read("{folder}/{place_of(sum, mime)}", most)).data
+            if hash.sha256(data) != sum or data.len != size { fail "a file was changed after the export" }
+            try picture.check(data, mime)
+            file = Option.Some(try store.put_file(t, at, owner, sum, mime, data))
+            c.files += 1
+        }
+        let kept = try t.run("insert into evidence (ticket, place, kind, mime, size, sha256, label, file, removed) values ({n}, {i + 1}, {sort}, {mime}, {size}, {sum}, {try maybe(e, "label", 200, false)}, {file}, {removed}::timestamptz)")
+    }
+    for m in try listed(j, "messages", 1000000) {
+        let support = match m.get("support").otherwise(json.Json.Null) { Bool(b) => b, _ => fail "a message has a side" }
+        let kept = try t.run("insert into messages (id, ticket, author, support, request, text, at) overriding system value values ({try id_in(m, "id")}, {n}, {try id_in(m, "author")}, {support}, {try request_in(m)}::uuid, {try report.words(m.get("text").otherwise(json.Json.Null), "text", 8000, true)}, {try when(m, "at")}::timestamptz)")
+    }
+    for m in try listed(j, "notes", 1000000) {
+        let kept = try t.run("insert into notes (id, ticket, author, request, text, at) overriding system value values ({try id_in(m, "id")}, {n}, {try id_in(m, "author")}, {try request_in(m)}::uuid, {try report.words(m.get("text").otherwise(json.Json.Null), "text", 8000, true)}, {try when(m, "at")}::timestamptz)")
+    }
+}
+
+// The number in "tickets/12.json", or 0.
+fn number_of(path: Text) -> Int {
+    let p = path.split("/")
+    if p.len != 2 or p[1].len > 20 { return 0 }
+    return p[1].split(".")[0].parse_int() catch 0
+}
+fn listed(j: json.Json, name: Text, most: Int) -> List[json.Json]! = match j.get(name).otherwise(json.Json.Null) {
+    List(l) => if l.len > most { fail "`{name}` is too long" } else { l }
+    _ => fail "`{name}` is missing"
+}
+fn id_in(j: json.Json, name: Text) -> Int! {
+    let n = report.number_in(j, name)
+    if n < 1 { fail "`{name}` has to be a number above 0" }
+    return n
+}
+fn maybe_id(j: json.Json, name: Text) -> Int?! = if j.get(name).otherwise(json.Json.Null) == json.Json.Null { Option.None } else { Option.Some(try id_in(j, name)) }
+fn request_in(j: json.Json) -> Text! {
+    let r = report.text_in(j, "request").otherwise("")
+    if not report.is_request(r) { fail "a request number is missing" }
+    return r
+}
+fn maybe(j: json.Json, name: Text, most: Int, empty: Bool) -> Text?! = match j.get(name).otherwise(json.Json.Null) {
+    Null => Option.None
+    Text(t) => {
+        if t == "" and not empty { fail "`{name}` is empty" }
+        if not report.is_clean(t, false) { fail "`{name}` holds a character that is not text" }
+        if t.len > most { fail "`{name}` is too long" }
+        Option.Some(t)
+    }
+    _ => fail "`{name}` has to be text"
+}
+fn need(j: json.Json, name: Text, most: Int, empty: Bool) -> Text! = (try maybe(j, name, most, empty)).or_fail("`{name}` is missing")
+// As the database writes a time. Without words, which it would understand too, such as "infinity".
+fn maybe_when(j: json.Json, name: Text) -> Text?! {
+    let t = match try maybe(j, name, 40, false) { Some(t) => t, None => return Option.None }
+    if t.len < 20 or t.byte(4) != 45 or not t.chars().all(fn(c) = "0123456789-:.+ ".contains(c)) { fail "`{name}` is not a time" }
+    return Option.Some(t)
+}
+fn when(j: json.Json, name: Text) -> Text! = (try maybe_when(j, name)).or_fail("`{name}` is missing")

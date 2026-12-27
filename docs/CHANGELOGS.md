@@ -1,5 +1,12 @@
 # Changelogs
 
+## December 27, 2026 — take it out, bring it back
+- `support export` writes everything into a folder that people and programs can read, and `support import` brings it back with the same numbers and receipts. A folder that somebody changed is refused as a whole.
+- [Backup and restore](BACKUP.md) are described and tested. What people deleted after a backup can be deleted again in the restored server. A wrong key for files is noticed at the start.
+- A new server listens on its own computer only, until somebody has used the one-time setup code that it prints.
+- In a test, the power of a played disk was cut 100 times while people sent reports. Every receipt was true.
+- Found while measuring on a real server: reports from different people could get in each other's way in the database, and one of about 30,000 was told to try again, very likely because of that. Now each person's reports take turns, and nobody waits for a stranger.
+
 ## December 27, 2026 — the form without sign-in
 - People who can't sign in can write to the person who runs the server, and read the answer with a private code. It is off until somebody turns it on, tells nothing about accounts and takes no files.
 - The desk is told that nobody knows who wrote such a message.
@@ -43,6 +50,6 @@ No version was ever released.
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.9 |
+| Internal document revision | rev.10 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T13:41:24+00:00 |
+| Last edited | 2026-12-27T14:27:02+00:00 |

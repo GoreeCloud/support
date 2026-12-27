@@ -11,7 +11,7 @@ permissions:
 jobs:
   server:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -30,5 +30,12 @@ jobs:
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -yq postgresql-16 postgresql-18
       - run: build/codi/target/release/codi test server/report.codi
+      - run: build/codi/target/release/codi test server/carry.codi
       - run: PROOF_POSTGRES=/usr/lib/postgresql/16/bin python3 server/test.py build/codi/target/release/codi
       - run: PROOF_POSTGRES=/usr/lib/postgresql/18/bin python3 server/test.py build/codi/target/release/codi
+      - name: Power cuts
+        run: sudo PROOF_POSTGRES=/usr/lib/postgresql/18/bin python3 server/powercut.py build/codi/target/release/codi 20
+      - name: Speed and memory
+        run: |
+          build/codi/target/release/codi build server/main.codi -o build/support
+          PROOF_POSTGRES=/usr/lib/postgresql/18/bin python3 server/speed.py build/support 2000
