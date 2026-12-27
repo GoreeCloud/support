@@ -2,6 +2,7 @@
 //   support serve SETTINGS                    answers requests
 //   support prepare SETTINGS                  makes the tables, with the owner's account
 //   support administrator SETTINGS SUBJECT    makes the first administrator
+//   support keep SETTINGS                     deletes what has been kept long enough; start it once a day
 // SPDX-License-Identifier: AGPL-3.0-only
 use report
 use signin
@@ -18,10 +19,10 @@ use std.tasks
 
 fn main() -> ! uses io, net, clock, env, random, fs.read {
     let a = args()
-    if a.len < 2 or not ["serve", "prepare", "administrator"].contains(a[0]) or a.len != (if a[0] == "administrator" { 3 } else { 2 }) { fail "usage: support serve|prepare SETTINGS, or support administrator SETTINGS SUBJECT" }
+    if a.len < 2 or not ["serve", "prepare", "administrator", "keep"].contains(a[0]) or a.len != (if a[0] == "administrator" { 3 } else { 2 }) { fail "usage: support serve|prepare|keep SETTINGS, or support administrator SETTINGS SUBJECT" }
     let s = json.parse(try read_file(a[1])) catch why { fail "the settings are not valid JSON: {why}" }
     let d = try part(s, "database")
-    let who = if a[0] == "serve" { "server" } else { "owner" }
+    let who = match a[0] { "serve" => "server", "keep" => "keeper", _ => "owner" }
     let account = try part(d, who)
     let host = try said(d, "host")
     var to = postgres.at(host, try said(d, "name"), try said(account, "name")).with_password(try secret_in(try said(account, "password_file")))
@@ -30,7 +31,13 @@ fn main() -> ! uses io, net, clock, env, random, fs.read {
     match report.text_in(d, "certificates") { Some(f) => to = to.trusting(try read_file(f)), None => {} }
     // Without encryption only on the same computer, or where somebody has said so on purpose.
     to.plain = host == "127.0.0.1" or d.get("plain") == Option.Some(json.Json.Bool(true))
-    if a[0] == "prepare" { return print("{try postgres.open(to, fn(db) -> Int! = store.prepare(db, try said(try part(d, "server"), "name")))} new steps") }
+    if a[0] == "prepare" { return print("{try postgres.open(to, fn(db) -> Int! = store.prepare(db, try said(try part(d, "server"), "name"), try said(try part(d, "keeper"), "name")))} new steps") }
+    if a[0] == "keep" {
+        let k = s.get("keep_days").otherwise(json.Json.Null)
+        let times = store.Times { evidence: days(k, "evidence", 30), words: days(k, "conversations", 365), addresses: days(k, "addresses", 30) }
+        let gone = try postgres.open(to, fn(db) = store.keep(db, times))
+        return print("deleted {gone.evidence} files, {gone.words} conversations and {gone.addresses} addresses")
+    }
     let i = try part(s, "identity")
     let issuer = try said(i, "issuer")
     if a[0] == "administrator" {
@@ -84,6 +91,8 @@ fn names(j: json.Json, name: Text) -> List[Text]! {
     match try part(j, name) { List(l) => { for e in l { match e { Text(t) => out.push(t), _ => fail "`{name}` has to be a list of names" } } }, _ => fail "`{name}` has to be a list of names" }
     return out
 }
+// What is written there counts, also if it makes no sense. Then `keep` says so and deletes nothing.
+fn days(j: json.Json, name: Text, other: Int) -> Int = if j.get(name).is_some() { report.number_in(j, name) } else { other }
 fn or_else(n: Int, other: Int) -> Int = if n > 0 { n } else { other }
 // A key or password in a file of its own, which nobody else on the computer may read.
 fn secret_in(path: Text) -> Secret[Text]! uses fs.read {

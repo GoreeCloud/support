@@ -17,7 +17,7 @@ def ok(what, fine, more=""):
     global passed
     if fine: passed += 1
     else: wrong.append(what)
-    print(f"{'ok   ' if fine else 'WRONG'} {what}{f'  ({more})' if more != '' else ''}", flush=True)
+    print(f"{'ok   ' if fine else 'WRONG'} {what}{f'  ({str(more).strip()})' if more != '' else ''}", flush=True)
 def free_port():
     with socket.socket() as s: s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
 def run(*a, **k):
@@ -32,13 +32,13 @@ new = lambda: str(uuid.uuid4())
 class Database:
     def __init__(self, home):
         self.home, self.port, self.who = home, free_port(), "postgres" if os.getuid() == 0 else None
-        self.words = {"root": secrets.token_hex(12), "support_owner": secrets.token_hex(12), "support_server": secrets.token_hex(12)}
+        self.words = {"root": secrets.token_hex(12), "support_owner": secrets.token_hex(12), "support_server": secrets.token_hex(12), "support_keeper": secrets.token_hex(12)}
         home.mkdir(); (home / "word").write_text(self.words["root"])
         if self.who: run("chown", "-R", self.who, home)
         self.call("initdb", "-D", home / "d", "-U", "root", "-A", "scram-sha-256", f"--pwfile={home}/word", "-E", "UTF8", "--no-locale")
         (home / "d" / "postgresql.auto.conf").write_text(f"port = {self.port}\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = ''\n")
         self.start()
-        for name in ("support_owner", "support_server"): self.sql(f"create role {name} login password '{self.words[name]}'", base="postgres")
+        for name in ("support_owner", "support_server", "support_keeper"): self.sql(f"create role {name} login password '{self.words[name]}'", base="postgres")
         self.sql("create database support owner support_owner", base="postgres")
     def call(self, tool, *a): run(*(["runuser", "-u", self.who, "--"] if self.who else []), BINS / tool, *a, cwd="/", stdin=subprocess.DEVNULL)
     def start(self): self.call("pg_ctl", "-D", self.home / "d", "-l", self.home / "log", "-w", "start")
@@ -204,11 +204,11 @@ def main(home):
     base, i = Database(home / "base"), Identity(home); program = home / "support"; run(CODI, "build", HERE / "main.codi", "-o", program)
     where = {"id": "support", "address": "127.0.0.1", "port": 0, "names": ["127.0.0.1"], "proxy": True, "files_key_file": private(home / "files.key", b64(secrets.token_bytes(32))),
         "identity": {"issuer": i.issuer, "key_file": str(home / "support.key"), "people": ["support-web", "drive-android"], "programs": {"backup-worker": "backup"}},
-        "database": {"host": "127.0.0.1", "port": base.port, "name": "support", "owner": {"name": "support_owner", "password_file": private(home / "owner.word", base.words["support_owner"])}, "server": {"name": "support_server", "password_file": private(home / "server.word", base.words["support_server"])}}}
+        "database": {"host": "127.0.0.1", "port": base.port, "name": "support", "owner": {"name": "support_owner", "password_file": private(home / "owner.word", base.words["support_owner"])}, "server": {"name": "support_server", "password_file": private(home / "server.word", base.words["support_server"])}, "keeper": {"name": "support_keeper", "password_file": private(home / "keeper.word", base.words["support_keeper"])}}}
     settings = home / "settings.json"; settings.write_text(json.dumps(where))
     fails = lambda *a, change=None: (settings.write_text(json.dumps({**where, **(change or {})})), subprocess.run([program, *a], capture_output=True, text=True, env={}, timeout=20), settings.write_text(json.dumps(where)))[1]
     ok("it does not start before the database is prepared", "not prepared" in fails("serve", settings).stderr)
-    ok("preparing makes the tables once", run(program, "prepare", settings) == b"1 new steps\n" and run(program, "prepare", settings) == b"0 new steps\n")
+    ok("preparing makes the tables once", run(program, "prepare", settings) == b"2 new steps\n" and run(program, "prepare", settings) == b"0 new steps\n")
     (home / "files.key").chmod(0o644); r = fails("serve", settings); (home / "files.key").chmod(0o600); ok("a key that others can read is refused [33]", "others can read" in r.stderr and r.returncode == 1)
     ok("the account that could rewrite the record is refused [32]", "could change the record" in fails("serve", settings, change={"database": {**where["database"], "server": where["database"]["owner"]}}).stderr)
     ok("an Identity without encryption elsewhere is refused", "https" in fails("serve", settings, change={"identity": {**where["identity"], "issuer": "http://identity.example"}}).stderr)
@@ -301,6 +301,20 @@ def main(home):
     s.ask("GET", "/v1/tickets", who=alex, headers={"X-Forwarded-For": "10.9.9.9, 192.0.2.7"}); s.ask("PUT", f"/v1/tickets/{A}/messages/{new()}", {"text": "from afar"}, alex, {"X-Forwarded-For": "10.9.9.9, 192.0.2.7"}); ok("the address is the one that the program in front saw", base.sql("select address from changes order by id desc limit 1") == "192.0.2.7")
     ok("another website can't make a browser change something [8]", s.ask("PUT", f"/v1/tickets/{A}/messages/{new()}", m, alex, {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"})[0] == 403); ok("another name for this server is refused", s.ask("GET", "/v1/tickets", who=alex, headers={"Host": "evil.example"})[0] >= 400)
     ok("other ways to ask are refused", [s.ask(x, "/v1/tickets", None, alex)[0] for x in ("POST", "PATCH")] == [405, 405])
+
+    # ---- what has been kept long enough [34] ----
+    keep = lambda **days: fails("keep", settings, change={"keep_days": days} if days else None)
+    old, kept_pic, words = Person(i, "old"), png(seed=77), "OLD-" + secrets.token_hex(8); put(old, kept_pic, "image/png"); ko = new(); kb = report(words, evidence=[named(kept_pic, label="LABEL-" + words)]); rec = s.ask("PUT", f"/v1/reports/{ko}", kb, old)[1]; O = int(rec["reference"])
+    put(old, kept_pic, "image/png"); P = int(s.ask("PUT", f"/v1/reports/{new()}", report("Still open", evidence=[named(kept_pic)]), old)[1]["reference"]); s.ask("PUT", f"/v1/tickets/{O}/messages/{new()}", {"text": "SAID-" + words}, old); s.ask("PUT", f"/v1/desk/tickets/{O}/notes/{new()}", {"text": "NOTED-" + words}, boss); state(boss, O, 1, "closed", "answered")
+    base.sql(f"update changes set at = now()"); r = keep(); ok("nothing is deleted before its time", r.stdout == "deleted 0 files, 0 conversations and 0 addresses\n" and s.ask("GET", f"/v1/tickets/{O}/files/1", who=old) == (200, kept_pic), r.stdout + r.stderr)
+    age = lambda n, d: base.sql(f"update tickets set changed = now() - interval '{d} days' where id = {n}"); age(O, 31); age(P, 900); r = keep(); ok("pictures of a closed ticket go after 30 days, and only those", r.stdout.startswith("deleted 1 files, 0 conv") and s.ask("GET", f"/v1/tickets/{O}/files/1", who=old)[0] == 404 and s.ask("GET", f"/v1/tickets/{P}/files/1", who=old) == (200, kept_pic) and s.ask("GET", f"/v1/tickets/{O}", who=old)[1]["messages"][0]["text"] == "SAID-" + words, r.stdout + r.stderr)
+    age(O, 366); r = keep(); t = s.ask("GET", f"/v1/tickets/{O}", who=old)[1]; ok("the conversation goes after a year, and the open ticket stays", "1 conversations" in r.stdout and t["report"] is None and t["title"] == "" and t["messages"] == [] and t["emptied"] and s.ask("GET", f"/v1/desk/tickets/{O}", who=boss)[1]["notes"] == [] and s.ask("GET", f"/v1/tickets/{P}", who=old)[1]["report"]["fields"]["description"] == "Still open", r.stdout + r.stderr)
+    ok("no word of it is left in any table", all(base.sql(f"select count(*) from {n} x where to_jsonb(x)::text like '%{words}%' or to_jsonb(x)::text like '%{words.encode().hex()}%'") == "0" for n in ("tickets", "messages", "notes", "evidence", "changes", "files")) and base.sql("select count(*) from tickets where convert_from(report, 'UTF8') like '%Still open%'") == "1"); ok("its receipt is still true", s.ask("PUT", f"/v1/reports/{ko}", kb, old) == (200, rec) and s.ask("GET", f"/v1/reports/{ko}", who=old) == (200, rec))
+    ok("nobody writes into what is over", s.ask("PUT", f"/v1/tickets/{O}/messages/{new()}", {"text": "Hello?"}, old)[0] == 409 and s.ask("PUT", f"/v1/desk/tickets/{O}/notes/{new()}", {"text": "x"}, boss)[0] == 409 and state(boss, O, 2, "new")[0] == 409); ok("a second run finds nothing more", keep().stdout == "deleted 0 files, 0 conversations and 0 addresses\n")
+    had = base.sql("select count(*) from changes"); base.sql("update changes set at = now() - interval '31 days'"); r = keep(); ok("old addresses go, and the record itself stays", base.sql("select count(*) from changes where address is not null") == "0" and int(base.sql("select count(*) from changes")) == int(had) + 1 and "0 addresses" not in r.stdout, r.stdout.strip()); ok("what was deleted is written down", base.sql("select string_agg(distinct what, ',' order by what) from changes where who is null") == "addresses deleted,administrator,conversation deleted,evidence deleted")
+    ok("times that make no sense delete nothing", all("1 to 3650" in keep(**d).stderr for d in ({"evidence": 0}, {"conversations": -1}, {"addresses": 99999}, {"evidence": "soon"})))
+    ok("the keeper can delete, and nothing else [32]", all(base.sql(q, "support_keeper", fine=False) != 0 for q in ("update changes set what = 'x'", "delete from changes", "select * from messages", "select text from notes", "select sealed from pieces", "select * from people", "insert into tickets (owner, request, kind, title, digest, report) values (1, gen_random_uuid(), 'feedback', '', '', '')", "update tickets set state = 'new'", "delete from tickets", "update people set role = 'administrator'")) and base.sql("update tickets set emptied = now()", "support_server", fine=False) != 0)
+    again = Person(i, "again"); G2 = int(s.ask("PUT", f"/v1/reports/{new()}", report("Back again"), again)[1]["reference"]); state(boss, G2, 1, "closed", "answered"); age(G2, 400); s.ask("PUT", f"/v1/tickets/{G2}/messages/{new()}", {"text": "It is back"}, again); ok("a ticket that was opened again starts anew", keep().stdout.startswith("deleted 0 files, 0 conv") and s.ask("GET", f"/v1/tickets/{G2}", who=again)[1]["state"] == "new")
 
     # ---- outages, and the end ----
     base.stop(); st = s.ask("PUT", f"/v1/reports/{(o := new())}", body, sam); base.start(); ok("without the database there is no receipt, and it says to come back", st[0] == 503 and "reference" not in st[1]); time.sleep(.5); ok("it goes on by itself", s.ask("PUT", f"/v1/reports/{o}", body, sam)[0] == 201)

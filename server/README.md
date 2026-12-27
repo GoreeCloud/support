@@ -2,14 +2,14 @@
 
 The core of the server, in [Codi](https://github.com/GoreeCloud/codi) with PostgreSQL. It takes reports with pictures, gives receipts, keeps tickets with their conversation, and decides who may see what.
 
-> **In development. Do not use it yet.** It runs nowhere, has no screens, and was only tested with a stand-in for GoreeCloud Identity.
+> **In development. Do not use it yet.** It runs nowhere and has no screens. It was tested with a stand-in for GoreeCloud Identity, and rehearsed with the engine version that Identity uses. A check with Identity itself is on its way in [its repository](https://github.com/GoreeCloud/identity/pull/80).
 
 | File | Job |
 | --- | --- |
 | [`report.codi`](report.codi) | Reads a report in the [shared format](https://github.com/GoreeCloud/gc-ui/blob/main/docs/UNIVERSAL_SUPPORT.md#report-format-version-3), to the last byte |
 | [`picture.codi`](picture.codi) | Looks into every file, and refuses what is more than a picture or plain text |
 | [`signin.codi`](signin.codi) | Asks Identity who somebody is, by its [rules for services](https://github.com/GoreeCloud/identity/blob/main/docs/SERVICE-ACCESS-TOKENS.md) |
-| [`store.codi`](store.codi), [`tables-1.sql`](tables-1.sql) | Everything that is kept, and the one rule about who sees it |
+| [`store.codi`](store.codi), [`tables-1.sql`](tables-1.sql), [`tables-2.sql`](tables-2.sql) | Everything that is kept, and the one rule about who sees it |
 | [`web.codi`](web.codi) | The addresses, and the permission that each one needs |
 | [`main.codi`](main.codi) | Settings and start |
 | [`test.py`](test.py) | More than 100 checks of what has to work and what has to be refused |
@@ -39,7 +39,7 @@ Lists come in parts of 100. `?after=` with the last number gives the next part. 
 
 ## Permissions
 
-These names are **proposed** and wait for the founder's yes before Identity gets them. A permission alone opens nothing: Support still looks at whose ticket it is, and at the role.
+The founder approved these names on December 27, 2026. They are part of Identity's [rules for services](https://github.com/GoreeCloud/identity/blob/main/docs/SERVICE-ACCESS-TOKENS.md). A permission alone opens nothing: Support still looks at whose ticket it is, and at the role.
 
 | Name | Allows |
 | --- | --- |
@@ -64,12 +64,15 @@ One JSON file. Every key and password stands in a file of its own that only the 
   "database": {
     "host": "127.0.0.1", "port": 5432, "name": "support",
     "owner": {"name": "support_owner", "password_file": "/etc/support/owner.password"},
-    "server": {"name": "support_server", "password_file": "/etc/support/server.password"}
-  }
+    "server": {"name": "support_server", "password_file": "/etc/support/server.password"},
+    "keeper": {"name": "support_keeper", "password_file": "/etc/support/keeper.password"}
+  },
+  "keep_days": {"evidence": 30, "conversations": 365, "addresses": 30}
 }
 ```
 
 - `support prepare SETTINGS` makes the tables with the owner's account. `support administrator SETTINGS SUBJECT` makes the first administrator, by the name that Identity gives. `support serve SETTINGS` starts the server, with an account that cannot change the record of changes. It refuses to start with a stronger one.
+- `support keep SETTINGS` deletes what has been kept long enough. Start it once a day. It counts from the day a ticket was closed: pictures and logs go first, and later every word of the conversation. The number, the state and the checksum stay, so a receipt is still true. Network addresses leave the record of changes, and the record itself stays. It has a database account of its own, which can do this and nothing else.
 - `proxy` is only for a server that nobody can reach except the program in front of it.
 - **Set these in its environment:** `MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=1048576 MALLOC_MMAP_THRESHOLD_=262144`. Without them it needed 260 MB after many large pictures. With them it was 48 MB at most, and 17 MB afterwards.
 
@@ -84,14 +87,14 @@ The test needs Linux, Python 3, OpenSSL, a C compiler and PostgreSQL's server pr
 
 ## Not there yet
 
-- A test with GoreeCloud Identity itself, and on a real server.
-- The form without sign-in, export and import, deleting after 30 days and one year, search, joining tickets, setup with a one-time code.
+- The check with GoreeCloud Identity itself, and a test on a real server.
+- The form without sign-in, export and import, search, joining tickets, setup with a one-time code.
 - A test of backup and restore, a real power cut, and hours of random input.
 - Pages of other apps can't call it from a browser yet.
 
 | Document control | Value |
 | --- | --- |
 | Status | In development |
-| Internal document revision | rev.1 |
+| Internal document revision | rev.2 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T06:08:49+00:00 |
+| Last edited | 2026-12-27T07:11:46+00:00 |
