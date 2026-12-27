@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""Tests the server: what has to work, and what has to be refused. The numbers in brackets are those of docs/THREAT-MODEL.md.
+Usage: server/test.py CODI. Everything is made up, runs on this computer only and is removed at the end. Identity is a stand-in here."""
+# SPDX-License-Identifier: AGPL-3.0-only
+import base64, hashlib, http.client, http.server, json, os, pathlib, random, re, secrets, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse, uuid, zlib
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = pathlib.Path(__file__).resolve().parent
+CODI = sys.argv[1]
+FOUND = sorted(pathlib.Path("/usr/lib/postgresql").glob("*/bin"), key=lambda p: int(p.parts[-2]))
+BINS = pathlib.Path(os.environ.get("PROOF_POSTGRES") or FOUND[-1])
+# Without these, the memory of large files is kept for later. Use them wherever the server runs.
+TIDY = {"MALLOC_ARENA_MAX": "2", "MALLOC_TRIM_THRESHOLD_": "1048576", "MALLOC_MMAP_THRESHOLD_": "262144"}
+passed, wrong = 0, []
+
+def ok(what, fine, more=""):
+    global passed
+    if fine: passed += 1
+    else: wrong.append(what)
+    print(f"{'ok   ' if fine else 'WRONG'} {what}{f'  ({more})' if more != '' else ''}", flush=True)
+def free_port():
+    with socket.socket() as s: s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
+def run(*a, **k):
+    r = subprocess.run([str(x) for x in a], capture_output=True, **k)
+    assert r.returncode == 0, (a[:3], r.stdout[-500:], r.stderr[-900:])
+    return r.stdout
+def private(path, text): path.write_text(text); path.chmod(0o600); return str(path)
+sha = lambda b: hashlib.sha256(b).hexdigest()
+b64 = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
+new = lambda: str(uuid.uuid4())
+
+class Database:
+    def __init__(self, home):
+        self.home, self.port, self.who = home, free_port(), "postgres" if os.getuid() == 0 else None
+        self.words = {"root": secrets.token_hex(12), "support_owner": secrets.token_hex(12), "support_server": secrets.token_hex(12)}
+        home.mkdir(); (home / "word").write_text(self.words["root"])
+        if self.who: run("chown", "-R", self.who, home)
+        self.call("initdb", "-D", home / "d", "-U", "root", "-A", "scram-sha-256", f"--pwfile={home}/word", "-E", "UTF8", "--no-locale")
+        (home / "d" / "postgresql.auto.conf").write_text(f"port = {self.port}\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = ''\n")
+        self.start()
+        for name in ("support_owner", "support_server"): self.sql(f"create role {name} login password '{self.words[name]}'", base="postgres")
+        self.sql("create database support owner support_owner", base="postgres")
+    def call(self, tool, *a): run(*(["runuser", "-u", self.who, "--"] if self.who else []), BINS / tool, *a, cwd="/", stdin=subprocess.DEVNULL)
+    def start(self): self.call("pg_ctl", "-D", self.home / "d", "-l", self.home / "log", "-w", "start")
+    def stop(self, how="fast"): self.call("pg_ctl", "-D", self.home / "d", "-m", how, "-w", "stop")
+    def sql(self, q, who="root", base="support", fine=True):
+        r = subprocess.run([BINS / "psql", "-h", "127.0.0.1", "-p", str(self.port), "-U", who, "-d", base, "-qAtX", "-v", "ON_ERROR_STOP=1", "-c", q], capture_output=True, text=True, env={**os.environ, "PGPASSWORD": self.words[who]})
+        assert not fine or r.returncode == 0, r.stderr
+        return r.stdout.strip() if fine else r.returncode
+
+class Key:
+    """An RSA key that signs by itself. Good enough for a test, and for nothing else."""
+    def __init__(self, home, name):
+        run("openssl", "genrsa", "-out", home / name, "2048"); t = run("openssl", "rsa", "-in", home / name, "-noout", "-text").decode()
+        part = lambda a, b: int(re.sub(r"[\s:]", "", t.split(a)[1].split(b)[0]), 16)
+        self.n, self.d, self.id = part("modulus:", "publicExponent"), part("privateExponent:", "prime1"), name
+    def public(self): return {"kty": "RSA", "use": "sig", "alg": "RS256", "kid": self.id, "n": b64(self.n.to_bytes(256, "big")), "e": "AQAB"}
+    def token(self, claims, head=None):
+        head = {"alg": "RS256", "typ": "at+jwt", "kid": self.id, **(head or {})}
+        t = b64(json.dumps({k: v for k, v in head.items() if v is not None}).encode()) + "." + b64(json.dumps(claims).encode())
+        m = b"\0\1" + b"\xff" * 202 + b"\0" + bytes.fromhex("3031300d060960864801650304020105000420") + hashlib.sha256(t.encode()).digest()
+        return t + "." + b64(pow(int.from_bytes(m, "big"), self.d, self.n).to_bytes(256, "big"))
+
+class Identity:
+    def __init__(self, home):
+        self.home, self.key, self.other = home, Key(home, "one"), Key(home, "two")
+        self.published, self.ended, self.down, self.lies, self.asked, self.fetched, self.proofs = [self.key], set(), False, {}, 0, 0, set()
+        me = self
+        class H(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def log_message(self, *a): pass
+            def say(self, status, j):
+                b = json.dumps(j).encode(); self.send_response(status); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+            def do_GET(self):
+                if me.down: return self.say(503, {})
+                if self.path.endswith("openid-configuration"): return self.say(200, {"issuer": me.issuer, "jwks_uri": me.issuer + "/keys", "introspection_endpoint": me.issuer + "/ask", **me.lies})
+                me.fetched += 1; self.say(200, {"keys": [k.public() for k in me.published]})
+            def do_POST(self):
+                form = dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers["Content-Length"])).decode())); me.asked += 1
+                if me.down: return self.say(503, {})
+                if not me.proven(form): return self.say(401, {"error": "invalid_client"})
+                claims = json.loads(base64.urlsafe_b64decode(form["token"].split(".")[1] + "=="))
+                if form["token"] in me.ended or claims["sub"] in me.ended: return self.say(200, {"active": False})
+                self.say(200, {"active": True, "sub": claims["sub"], "client_id": claims["client_id"], "username": claims["sub"].split("-")[0].title(), **me.lies})
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); self.server.daemon_threads = True; self.server.handle_error = lambda *a: None
+        self.issuer = f"http://127.0.0.1:{self.server.server_port}/realms/family"; threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        run("openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", home / "support.key"); (home / "support.key").chmod(0o600)
+        run("openssl", "pkey", "-in", home / "support.key", "-pubout", "-out", home / "support.pub")
+    def proven(self, form):
+        """Support has to prove who it is with its key, for a minute and once."""
+        try:
+            head, body, sig = form["client_assertion"].split("."); c = json.loads(base64.urlsafe_b64decode(body + "==")); raw = base64.urlsafe_b64decode(sig + "==")
+            whole = lambda n: (lambda b: b"\x02" + bytes([len(b)]) + b)(n.to_bytes(n.bit_length() // 8 + 1, "big")); der = whole(int.from_bytes(raw[:32], "big")) + whole(int.from_bytes(raw[32:], "big"))
+            f = self.home / f"sig-{threading.get_ident()}"; f.write_bytes(b"\x30" + bytes([len(der)]) + der)
+            good = subprocess.run(["openssl", "dgst", "-sha256", "-verify", self.home / "support.pub", "-signature", f], input=f"{head}.{body}".encode(), capture_output=True).returncode == 0; f.unlink()
+            fine = good and c["iss"] == c["sub"] == "support-api" and c["aud"] == self.issuer and 0 < c["exp"] - time.time() <= 61 and c["jti"] not in self.proofs and "client_secret" not in form
+            self.proofs.add(c["jti"]); return fine
+        except Exception: return False
+    def claims(self, who, scope, client="support-web", **k):
+        now = int(time.time()); c = {"iss": self.issuer, "aud": "support-api", "sub": who, "client_id": client, "azp": client, "scope": scope, "iat": now, "exp": now + 300, "auth_time": now - 10, "jti": new(), **k}
+        return {n: v for n, v in c.items() if v is not None}
+
+ALL = "support.tickets.read support.tickets.write"
+DESK = "support.desk.read support.desk.write"
+class Person:
+    def __init__(self, i, name, scope=ALL, client="support-web", **k): self.i, self.sub, self.scope, self.client, self.k, self.t = i, f"{name}-{uuid.uuid4()}", scope, client, k, None
+    def token(self, **k):
+        if k: return self.i.key.token(self.i.claims(self.sub, k.pop("scope", self.scope), self.client, **{**self.k, **k}))
+        if not self.t: self.t = self.i.key.token(self.i.claims(self.sub, self.scope, self.client, **self.k))
+        return self.t
+
+local = threading.local()
+class Server:
+    def __init__(self, program, settings, log): self.program, self.settings, self.log = program, settings, open(log, "w+"); self.start()
+    def start(self):
+        self.p = subprocess.Popen([self.program, "serve", self.settings], stdout=subprocess.PIPE, stderr=self.log, text=True, env=TIDY); line = self.p.stdout.readline()
+        if not line.startswith("port "): self.log.seek(0); raise SystemExit("no start: " + line + self.log.read())
+        self.port = int(line.split()[1])
+    def ask(self, method, path, body=None, who=None, headers=None):
+        c = getattr(local, "c", None)
+        if c is None or local.at != self.port or time.monotonic() - local.used > 3: c = local.c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30); local.at = self.port; local.used = time.monotonic()
+        h = {"Authorization": "Bearer " + (who if isinstance(who, str) else who.token())} if who else {}
+        if isinstance(body, (dict, list)): body = json.dumps(body).encode()
+        try:
+            try: c.request(method, path, body, {**h, **(headers or {})})
+            except (BrokenPipeError, ConnectionResetError): pass  # It may have said no before everything was sent.
+            r = c.getresponse(); data = r.read()
+        except (OSError, http.client.HTTPException): c.close(); local.c = None; raise
+        local.used = time.monotonic()
+        if r.will_close: c.close(); local.c = None
+        self.last = r.headers
+        try: return r.status, json.loads(data)
+        except ValueError: return r.status, data
+    def memory(self, what): return int(next(l for l in pathlib.Path(f"/proc/{self.p.pid}/status").read_text().splitlines() if l.startswith(what)).split()[1]) / 1024
+
+def long(v):
+    if isinstance(v, dict): return v["repeat"] * v["times"] if "repeat" in v else {k: long(x) for k, x in v.items()}
+    return [long(x) for x in v] if isinstance(v, list) else v
+def compact(j): return json.dumps(j, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "surrogatepass")
+def report(text="Photos stop uploading", kind="bug-report", product="drive", evidence=(), **fields):
+    return compact({"schemaVersion": 3, "kind": kind, "product": product, "fields": {**({"summary": fields.pop("summary")} if "summary" in fields else {}), "description": text, **fields}, "context": {}, "device": None, "steps": [], "evidence": list(evidence)})
+def chunk(name, data): return len(data).to_bytes(4, "big") + name + data + zlib.crc32(name + data).to_bytes(4, "big")
+def png(w=8, h=8, extra=b"", seed=0): return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", w.to_bytes(4, "big") + h.to_bytes(4, "big") + b"\x08\x02\0\0\0") + extra + chunk(b"IDAT", zlib.compress(random.Random(seed).randbytes(200))) + chunk(b"IEND", b"")
+def named(data, mime="image/png", **k): return {"kind": "log" if mime == "text/plain" else "picture", "type": mime, "size": len(data), "sha256": sha(data), **k}
+
+# Small made-up pictures. The second list says where it was taken.
+GOOD = {
+    "jpeg": ("image/jpeg", "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABQODxIPDRQSEBIXFRQYHjIhHhwcHj0sLiQySUBMS0dARkVQWnNiUFVtVkVGZIhlbXd7gYKBTmCNl4x9lnN+gXz/2wBDARUXFx4aHjshITt8U0ZTfHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHz/wAARCAAQABgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDAjtParUdp7Vpx2ntVmO09qmeIMcPijNjtPaityO09qK5niNT2qeK0P//Z"),
+    "jpeg progressive": ("image/jpeg", "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABQODxIPDRQSEBIXFRQYHjIhHhwcHj0sLiQySUBMS0dARkVQWnNiUFVtVkVGZIhlbXd7gYKBTmCNl4x9lnN+gXz/2wBDARUXFx4aHjshITt8U0ZTfHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHz/wgARCAAQABgDASIAAhEBAxEB/8QAFwAAAwEAAAAAAAAAAAAAAAAAAAMEBf/EABcBAAMBAAAAAAAAAAAAAAAAAAECAwT/2gAMAwEAAhADEAAAAc9tTAkxcS2//8QAFhAAAwAAAAAAAAAAAAAAAAAAAAEC/9oACAEBAAEFAlIpFIpFIpP/xAAWEQEBAQAAAAAAAAAAAAAAAAADAAL/2gAIAQMBAT8BNbK3/8QAFxEBAAMAAAAAAAAAAAAAAAAAAAEDE//aAAgBAgEBPwGbGj//xAAUEAEAAAAAAAAAAAAAAAAAAAAg/9oACAEBAAY/Al//xAAUEAEAAAAAAAAAAAAAAAAAAAAg/9oACAEBAAE/IUqr/9oADAMBAAIAAwAAABDT7//EABURAQEAAAAAAAAAAAAAAAAAAAAh/9oACAEDAQE/EBB//8QAFhEBAQEAAAAAAAAAAAAAAAAAAAEh/9oACAECAQE/EFdP/8QAFRABAQAAAAAAAAAAAAAAAAAAAGH/2gAIAQEAAT8Qiiiiii//2Q=="),
+    "webp": ("image/webp", "UklGRmIAAABXRUJQVlA4IFYAAACQAwCdASoYABAAPu1orU2ppqSiMAgBMB2JbACdMoR3ACm74GyIAP7u2WKKkAXck06LhuJyMvt2isQxvm+SvSrbzkdGxUq6qzFCEPJjaGaPcoyu/ZQAAA=="),
+    "webp lossless": ("image/webp", "UklGRi4AAABXRUJQVlA4TCIAAAAvF8ADALkyRPQ/dhHR/wCRtk0d3L/jwcNRGK2YAKoeqP8E"),
+    "webp see-through": ("image/webp", "UklGRnAAAABXRUJQVlA4WAoAAAAQAAAABwAABwAAQUxQSBMAAAABD/CU/4iIIJBNvvytk4jof8gAAFZQOCA2AAAA0AEAnQEqCAAIAAQAaCWwAnQA9K7Gz9AA/uoAZAS5oM1FjOrW2Yj/yq0J/7up46qZ6HUeAAAA"),
+}
+BAD = {
+    "jpeg with a place": ("image/jpeg", "/9j/4AAQSkZJRgABAQAAAQABAAD/4QBIRXhpZgAATU0AKgAAAAgAAgEOAAIAAAAIAAAAJoglAAQAAAABAAAALgAAAABhdCBob21lAAABAAEAAgAAAAJOAAAAAAAAAP/bAEMAFA4PEg8NFBIQEhcVFBgeMiEeHBwePSwuJDJJQExLR0BGRVBac2JQVW1WRUZkiGVtd3uBgoFOYI2XjH2Wc36BfP/bAEMBFRcXHhoeOyEhO3xTRlN8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fP/AABEIABAAGAMBIgACEQEDEQH/xAAfAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgv/xAC1EAACAQMDAgQDBQUEBAAAAX0BAgMABBEFEiExQQYTUWEHInEUMoGRoQgjQrHBFVLR8CQzYnKCCQoWFxgZGiUmJygpKjQ1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4eLj5OXm5+jp6vHy8/T19vf4+fr/xAAfAQADAQEBAQEBAQEBAAAAAAAAAQIDBAUGBwgJCgv/xAC1EQACAQIEBAMEBwUEBAABAncAAQIDEQQFITEGEkFRB2FxEyIygQgUQpGhscEJIzNS8BVictEKFiQ04SXxFxgZGiYnKCkqNTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqCg4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2dri4+Tl5ufo6ery8/T19vf4+fr/2gAMAwEAAhEDEQA/AMCO09qtR2ntWnHae1WY7T2qZ4gxw+KM2O09qK3I7T2ormeI1Pap4rQ//9k="),
+    "webp with a place": ("image/webp", "UklGRrwAAABXRUJQVlA4WAoAAAAIAAAAFwAADwAAVlA4IFYAAACQAwCdASoYABAAPu1orU2ppqSiMAgBMB2JbACdMoR3ACm74GyIAP7u2WKKkAXck06LhuJyMvt2isQxvm+SvSrbzkdGxUq6qzFCEPJjaGaPcoyu/ZQAAEVYSUZAAAAATU0AKgAAAAgAAgEOAAIAAAAIAAAAJoglAAQAAAABAAAALgAAAABhdCBob21lAAABAAEAAgAAAAJOAAAAAAAAAA=="),
+}
+
+def formats(home):
+    look = home / "look"; run(CODI, "build", HERE / "look.codi", "-o", look); folder = home / "files"; folder.mkdir()
+    def seen(how, items):
+        paths = []
+        for n, data in enumerate(items): paths.append(folder / str(n)); paths[-1].write_bytes(data)
+        return run(look, how, *paths).decode("utf-8", "replace").splitlines()
+    e = long(json.loads((HERE / "examples.json").read_text()))
+    # What an app writes, and the same with other spaces, order and ways to write a letter.
+    order = lambda r: {k: r[k] for k in ("schemaVersion", "kind", "product", "fields", "context", "device", "steps", "evidence")}
+    bodies = [a.get("body", "").encode() or compact(a["report"]) for a in e["accepted"]]
+    ok("the shared examples have the agreed checksums", all(sha(b) == a["sha256"] for a, b in zip(e["accepted"], bodies)), len(bodies))
+    out = seen("report", bodies); ok("every right example is accepted", len(out) == len(bodies) and all(l.startswith("ok ") for l in out), [l for l in out if not l.startswith("ok ")] or "")
+    out = seen("report", [compact(r["report"]) for r in e["refused"]] + [json.dumps(r["report"], separators=(",", ":")).encode() for r in e["refused"]])
+    names = [r["name"] for r in e["refused"]] * 2; ok("every wrong example is refused, written in two ways", len(out) == len(names) and all(l.startswith("no: ") for l in out), [n for n, l in zip(names, out) if not l.startswith("no: ")] or len(names))
+    b = bodies[1]; other = [b + b" ", b" " + b, b.replace(b'":', b'": '), b.replace(b"drive", b"\\u0064rive"), json.dumps(json.loads(b)).encode(), b.replace(b'"product":"drive"', b'"product":"drive","product":"drive"'), b.replace(b'"schemaVersion":3', b'"schemaVersion":3.0'), b.replace(b'"schemaVersion":3', b'"schemaVersion":3e0'), b.replace(b'"kind":"bug-report","product":"drive"', b'"product":"drive","kind":"bug-report"'), b"\xef\xbb\xbf" + b, b + b"\0", b[:-1], b"", b"[" * 60000, b"x" * 70000]
+    out = seen("report", other); ok("the same report in other bytes is refused", len(out) == len(other) and all(l.startswith("no: ") for l in out), [n for n, l in enumerate(out) if not l.startswith("no: ")] or len(other))
+    # Damaged at random: it has to say yes or no, and may never stop.
+    rng, damaged = random.Random(5), []
+    for n in range(3000):
+        d = bytearray(rng.choice(bodies[:7]))
+        for _ in range(rng.randrange(1, 4)):
+            at = rng.randrange(len(d)); how = rng.randrange(3)
+            if how == 0: d[at] = rng.randrange(256)
+            elif how == 1: del d[at:at + rng.randrange(1, 9)]
+            else: d[at:at] = rng.randbytes(rng.randrange(1, 5))
+            if not d: d = bytearray(b"{")
+        damaged.append(bytes(d))
+    out = seen("report", damaged); yes = sum(l.startswith("ok ") for l in out); ok("3,000 damaged reports get a yes or no, and never a crash [31]", len(out) == 3000, f"{yes} were still right")
+    good = {n: (m, base64.b64decode(d)) for n, (m, d) in GOOD.items()}; good["png"] = ("image/png", png()); good["png with colors"] = ("image/png", png(extra=chunk(b"sRGB", b"\0") + chunk(b"gAMA", b"\0\0\xb1\x8f"))); good["log"] = ("text/plain", "one\ntwo\tthree é\n".encode())
+    ok("honest pictures and logs are accepted", all(seen(m, [d]) == ["ok"] for m, d in good.values()), [n for n, (m, d) in good.items() if seen(m, [d]) != ["ok"]] or len(good))
+    p, j, w = png(), good["jpeg"][1], good["webp"][1]; bad = {n: (m, base64.b64decode(d)) for n, (m, d) in BAD.items()}
+    bad |= {"png with a note": ("image/png", png(extra=chunk(b"tEXt", b"Comment\0at home"))), "png with a place": ("image/png", png(extra=chunk(b"eXIf", b"MM\0*"))), "png that moves": ("image/png", png(extra=chunk(b"acTL", b"\0" * 8))), "png with an archive behind it": ("image/png", p + b"PK\3\4"), "png of 100,000 by 100,000": ("image/png", png(100000, 100000)), "png of 12,000 by 12,000": ("image/png", png(12000, 12000)), "png without a side": ("image/png", png(0, 8)), "png cut off": ("image/png", p[:-9]), "png that is a jpeg": ("image/png", j),
+            "jpeg with a note": ("image/jpeg", j[:2] + b"\xff\xfe\0\7hello" + j[2:]), "jpeg with a page behind it": ("image/jpeg", j + b"<html>"), "jpeg with a small preview": ("image/jpeg", j[:20] + b"\xff\xe0\0\x0dJFXX\0\x13\1\1\0\0\0" + j[20:]), "jpeg cut off": ("image/jpeg", j[:-2]), "jpeg that is huge": ("image/jpeg", re.sub(rb"(\xff\xc0\0.\x08)....", lambda x: x[1] + b"\xff" * 4, j, flags=re.S)), "webp with something behind it": ("image/webp", w + b"xx"), "webp cut off": ("image/webp", w[:-3]), "webp that is huge": ("image/webp", (lambda x: x[:4] + (len(x) - 8).to_bytes(4, "little") + x[8:])(w[:12] + b"VP8X\x0a\0\0\0\0\0\0\0\xff\xff\xff\xff\xff\xff" + w[12:])),
+            "a drawing with a program": ("image/png", b'<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>'), "a page": ("image/jpeg", b"<html><script>1</script>"), "a program": ("image/png", b"\x7fELF" + b"\0" * 60), "a log with bytes": ("text/plain", b"a\0b"), "a log in another code": ("text/plain", b"\xff\xfea\0"), "nothing": ("image/png", b""), "svg by name": ("image/svg+xml", b"<svg/>")}
+    through = [n for n, (m, d) in bad.items() if not seen(m, [d])[0].startswith("no: ")]; ok("disguised, oversized, talkative and double files are refused [15][16][17]", not through, through or len(bad))
+    count = 0
+    for m, d in good.values():
+        if m == "text/plain": continue
+        many = []
+        for n in range(400): x = bytearray(d); x[rng.randrange(len(x))] = rng.randrange(256); many.append(bytes(x[:rng.randrange(1, len(x) + 1)] if n % 4 == 0 else x))
+        count += len(seen(m, many)) == 400
+    ok("thousands of damaged pictures never stop the check", count == len(good) - 1)
+
+def main(home):
+    formats(home)
+    base, i = Database(home / "base"), Identity(home); program = home / "support"; run(CODI, "build", HERE / "main.codi", "-o", program)
+    where = {"id": "support", "address": "127.0.0.1", "port": 0, "names": ["127.0.0.1"], "proxy": True, "files_key_file": private(home / "files.key", b64(secrets.token_bytes(32))),
+        "identity": {"issuer": i.issuer, "key_file": str(home / "support.key"), "people": ["support-web", "drive-android"], "programs": {"backup-worker": "backup"}},
+        "database": {"host": "127.0.0.1", "port": base.port, "name": "support", "owner": {"name": "support_owner", "password_file": private(home / "owner.word", base.words["support_owner"])}, "server": {"name": "support_server", "password_file": private(home / "server.word", base.words["support_server"])}}}
+    settings = home / "settings.json"; settings.write_text(json.dumps(where))
+    fails = lambda *a, change=None: (settings.write_text(json.dumps({**where, **(change or {})})), subprocess.run([program, *a], capture_output=True, text=True, env={}, timeout=20), settings.write_text(json.dumps(where)))[1]
+    ok("it does not start before the database is prepared", "not prepared" in fails("serve", settings).stderr)
+    ok("preparing makes the tables once", run(program, "prepare", settings) == b"1 new steps\n" and run(program, "prepare", settings) == b"0 new steps\n")
+    (home / "files.key").chmod(0o644); r = fails("serve", settings); (home / "files.key").chmod(0o600); ok("a key that others can read is refused [33]", "others can read" in r.stderr and r.returncode == 1)
+    ok("the account that could rewrite the record is refused [32]", "could change the record" in fails("serve", settings, change={"database": {**where["database"], "server": where["database"]["owner"]}}).stderr)
+    ok("an Identity without encryption elsewhere is refused", "https" in fails("serve", settings, change={"identity": {**where["identity"], "issuer": "http://identity.example"}}).stderr)
+    s = Server(program, settings, home / "log"); alex, kim, sam, robin = (Person(i, n) for n in ("alex", "kim", "sam", "robin"))
+    boss = Person(i, "boss", ALL + " " + DESK); run(program, "administrator", settings, boss.sub); helper = Person(i, "helper", ALL + " " + DESK); robot = Person(i, "robot", "support.reports.create", "backup-worker", auth_time=None)
+
+    # ---- who is asking (borders 1 and 4) ----
+    places = [("GET", "/v1/tickets"), ("GET", "/v1/tickets/1"), ("GET", f"/v1/reports/{new()}"), ("PUT", f"/v1/reports/{new()}"), ("PUT", "/v1/files/" + "a" * 64), ("GET", "/v1/tickets/1/files/1"), ("DELETE", "/v1/tickets/1/files"), ("PUT", f"/v1/tickets/1/messages/{new()}"), ("PUT", "/v1/tickets/1/state"), ("GET", "/v1/desk/me"), ("GET", "/v1/desk/tickets"), ("GET", "/v1/desk/tickets/1"), ("PUT", "/v1/desk/tickets/1/state"), ("PUT", f"/v1/desk/tickets/1/notes/{new()}"), ("GET", "/v1/desk/people"), ("PUT", "/v1/desk/people/1"), ("GET", "/v1/desk/changes"), ("GET", "/v1/nothing")]
+    ok("a stranger is refused everywhere [1]", all(s.ask(m, p, b"{}" if m == "PUT" else None)[0] == 401 for m, p in places), len(places)); ok("the health check says nothing else", s.ask("GET", "/health") == (200, b"ok\n") and s.ask("GET", "/")[0] == 404)
+    ok("a right sign-in gets in", s.ask("GET", "/v1/tickets", who=alex) == (200, []), i.asked); c = i.claims(alex.sub, ALL); now = int(time.time()); good = alex.token()
+    cut = lambda t, n, f: ".".join(f(x) if k == n else x for k, x in enumerate(t.split(".")))
+    tokens = {"no token at all": "", "nonsense": "abc", "two parts": "a.b", "changed": cut(good, 1, lambda x: b64(json.dumps({**c, "sub": boss.sub}).encode())), "without a signature": cut(good, 2, lambda x: ""), "signed by nobody": b64(b'{"alg":"none","typ":"at+jwt"}') + "." + b64(json.dumps(c).encode()) + ".", "signed with an unknown key": i.other.token(c), "unknown key under the known name": i.other.token(c, {"kid": "one"}),
+        "an ID token": i.key.token(c, {"typ": "JWT"}), "no type": i.key.token(c, {"typ": None}), "another way to sign": i.key.token(c, {"alg": "HS256"}), "for another service": i.key.token({**c, "aud": "drive-api"}), "for two services": i.key.token({**c, "aud": ["support-api", "drive-api"]}), "for nobody": i.key.token({k: v for k, v in c.items() if k != "aud"}), "from another Identity": i.key.token({**c, "iss": i.issuer + "x"}),
+        "expired": i.key.token({**c, "iat": now - 400, "exp": now - 100}), "good for an hour": i.key.token({**c, "exp": now + 3600}), "from the future": i.key.token({**c, "iat": now + 100, "exp": now + 200}), "no end": i.key.token({k: v for k, v in c.items() if k != "exp"}), "no beginning": i.key.token({k: v for k, v in c.items() if k != "iat"}), "an app that is not listed": i.key.token({**c, "client_id": "evil", "azp": "evil"}), "two apps": i.key.token({**c, "azp": "drive-android"}), "nobody": i.key.token({**c, "sub": ""}),
+        "bound to a device": i.key.token({**c, "cnf": {"jkt": "x"}}), "passed on": i.key.token({**c, "act": {"sub": "x"}}), "a person without a sign-in time": i.key.token({k: v for k, v in c.items() if k != "auth_time"}), "a program with a sign-in time": i.key.token({**c, "client_id": "backup-worker", "azp": "backup-worker"}), "very long": good + "a" * 20000, "with a second line": good + "&token=x"}
+    asked = i.asked; let = [n for n, t in tokens.items() if s.ask("GET", "/v1/tickets", who=t or None)[0] not in (401, 431)]; ok("wrong tokens are refused, without asking Identity about them [1]", not let and i.asked == asked, let or len(tokens))
+    ok("a password in place of a token is refused", s.ask("GET", "/v1/tickets", headers={"Authorization": "Basic " + base64.b64encode(b"alex:x").decode()})[0] == 401)
+    t = kim.token(jti=new()); a = s.ask("GET", "/v1/tickets", who=t)[0]; i.ended.add(t); b = s.ask("GET", "/v1/tickets", who=t)[0]; ok("a sign-out counts at the next request [4]", (a, b) == (200, 401)); i.ended.add(kim.sub); ok("a blocked account counts at the next request [4]", s.ask("GET", "/v1/tickets", who=kim)[0] == 401); i.ended.discard(kim.sub)
+    i.down = True; ok("without Identity nobody gets in, and it is no error of the person [1]", s.ask("GET", "/v1/tickets", who=alex)[0] == 503 and s.last["Retry-After"] == "10"); i.down = False
+    for lie, name in (({"active": "yes"}, "an unclear yes"), ({"sub": "someone"}, "an answer about somebody else")): i.lies = lie; ok(f"{name} from Identity is no yes", s.ask("GET", "/v1/tickets", who=alex)[0] == 503)
+    i.lies = {}; fetched = i.fetched; [s.ask("GET", "/v1/tickets", who=tokens["signed with an unknown key"]) for _ in range(30)]; ok("nonsense can't make it fetch keys all the time", i.fetched <= fetched + 1, i.fetched - fetched)
+    ok("reading and writing are separate permissions", s.ask("PUT", f"/v1/reports/{new()}", report(), Person(i, "r", "support.tickets.read"))[0] == 403 and s.ask("GET", "/v1/tickets", who=Person(i, "w", "support.tickets.write"))[0] == 403 and s.ask("GET", "/v1/tickets", who=Person(i, "x", "support.tickets support.*"))[0] == 403)
+
+    # ---- reports and receipts (borders 1 and 7) ----
+    n1, body = new(), report("The folder \"Größe\" 🐞 stays empty", summary="Folder is empty"); st, r = s.ask("PUT", f"/v1/reports/{n1}", body, alex)
+    ok("a report gets a receipt with its checksum", st == 201 and {k: r[k] for k in ("requestId", "destinationId", "status", "sha256")} == {"requestId": n1, "destinationId": "support", "status": "accepted", "sha256": sha(body)} and re.fullmatch(r"\d+", r["reference"]) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z", r["receivedAt"]) and len(r) == 6)
+    A = int(r["reference"]); ok("sending it again gives the same receipt", s.ask("PUT", f"/v1/reports/{n1}", body, alex) == (200, r)); ok("asking gives the same receipt", s.ask("GET", f"/v1/reports/{n1}", who=alex) == (200, r)); ok("other words under the same number are refused", s.ask("PUT", f"/v1/reports/{n1}", report("other"), alex)[0] == 409)
+    q = new(); ok("a number that never arrived is named as unknown", s.ask("GET", f"/v1/reports/{q}", who=alex) == (200, {"requestId": q, "destinationId": "support", "status": "unknown"}))
+    ok("somebody else's number is as unknown as any [3]", s.ask("GET", f"/v1/reports/{n1}", who=sam) == (200, {"requestId": n1, "destinationId": "support", "status": "unknown"})); st, r2 = s.ask("PUT", f"/v1/reports/{n1}", report("Sam's own"), sam); ok("two people can use the same number, and neither notices [3]", st == 201 and r2["reference"] != r["reference"] and s.ask("GET", f"/v1/reports/{n1}", who=alex)[1] == r); S = int(r2["reference"])
+    gate, out = threading.Barrier(12), []
+    def one(k): gate.wait(); out.append(s.ask("PUT", f"/v1/reports/{q}", report("at once"), alex))
+    with ThreadPoolExecutor(12) as pool: list(pool.map(one, range(12)))
+    ok("12 at the same moment make one ticket", sorted(x[0] for x in out) == [200] * 11 + [201] and len({x[1]["reference"] for x in out}) == 1, sorted({x[0] for x in out}))
+    for name, b in {"nothing": b"", "no report": b"hello", "an older version": body.replace(b'"schemaVersion":3', b'"schemaVersion":2')}.items(): ok(f"refused: {name}", s.ask("PUT", f"/v1/reports/{new()}", b, alex)[0] == 400)
+    ok("refused: a report that is too long", s.ask("PUT", f"/v1/reports/{new()}", b"x" * 70000, alex)[0] == 413); ok("refused: a wrong request number", s.ask("PUT", "/v1/reports/1", body, alex)[0] == 400 and s.ask("PUT", f"/v1/reports/{n1.upper()}", body, alex)[0] == 400)
+
+    # ---- files (border 3) ----
+    pic, log = png(seed=1), "line one\nline two\n".encode(); put = lambda who, d, m, name=None: s.ask("PUT", "/v1/files/" + (name or sha(d)), d, who, {"Content-Type": m})
+    rf = new(); bf = report("With a picture", evidence=[named(pic, label="One line shows"), named(log, "text/plain")]); st, x = s.ask("PUT", f"/v1/reports/{rf}", bf, alex); ok("no receipt before the files are there", st == 409 and x["missing"] == [sha(pic), sha(log)] and s.ask("GET", f"/v1/reports/{rf}", who=alex)[1]["status"] == "unknown")
+    ok("files are kept", put(alex, pic, "image/png") == (200, {"sha256": sha(pic), "size": len(pic)}) and put(alex, pic, "image/png")[0] == 200 and put(alex, log, "text/plain")[0] == 200); st, x = s.ask("PUT", f"/v1/reports/{rf}", bf, alex); F = int(x["reference"]); ok("then there is a receipt", st == 201)
+    ok("the picture comes back with the same bytes, and never as a page", s.ask("GET", f"/v1/tickets/{F}/files/1", who=alex) == (200, pic) and s.last["Content-Disposition"] == "attachment" and "sandbox" in s.last["Content-Security-Policy"] and s.last["X-Content-Type-Options"] == "nosniff"); ok("nobody else gets it [18]", all(s.ask("GET", f"/v1/tickets/{F}/files/{k}", who=w)[0] in (401, 404) for w in (sam, None) for k in (1, 2)))
+    ok("somebody else's file can't be borrowed", s.ask("PUT", f"/v1/reports/{new()}", bf, sam)[1].get("missing") == [sha(pic), sha(log)]); ok("refused: a wrong checksum", put(alex, pic, "image/png", "a" * 64)[0] == 400); ok("refused: another kind than it says", put(alex, pic, "image/jpeg")[0] == 415 and put(alex, b"<svg/>", "image/svg+xml")[0] == 415); ok("refused: a file that is too big", put(alex, b"a" * 100001, "text/plain")[0] == 413)
+    ok("the size in the report has to be right", s.ask("PUT", f"/v1/reports/{new()}", report(evidence=[{**named(pic), "size": 5}]), alex)[0] == 409)
+    big = png(extra=b"", seed=2); big = big[:-12] + chunk(b"IDAT", random.Random(3).randbytes(9_900_000)) + big[-12:]
+    with ThreadPoolExecutor(10) as pool: res = list(pool.map(lambda k: put(Person(i, f"p{k}"), big, "image/png")[0], range(10)))
+    ok("many large files at once wait for their turn, and all arrive", res == [200] * 10, f"{s.memory('VmHWM'):.0f} MB at most"); hoard = Person(i, "hoard"); res = []
+    for k in range(8): res.append(put(hoard, big[:-12] + chunk(b"IDAT", bytes([k])) + big[-12:], "image/png")[0])
+    ok("nobody can fill the disk with files that no report names [40]", res == [200] * 6 + [429] * 2, res)
+    bg = report("Large", evidence=[named(big)]); w = Person(i, "wide"); put(w, big, "image/png"); G = int(s.ask("PUT", f"/v1/reports/{new()}", bg, w)[1]["reference"])
+    with ThreadPoolExecutor(12) as pool: res = list(pool.map(lambda k: s.ask("GET", f"/v1/tickets/{G}/files/1", who=w) == (200, big), range(12)))
+    ok("a large file comes back the same to 12 who ask at once", all(res)); ok("22 large files later it still needs little memory", s.memory("VmHWM") < 100 and s.memory("VmRSS") < 50, f"{s.memory('VmHWM'):.0f} MB at most, {s.memory('VmRSS'):.0f} MB after it")
+    raw = b"".join(p.read_bytes() for p in (home / "base" / "d" / "base").rglob("*") if p.is_file()) if base.sql("checkpoint") == "" else b""; ok("files are locked where they are stored [33]", pic[30:200] not in raw and b"line one\nline two" not in raw and b"With a picture" in raw)
+
+    # ---- one person and another (borders 1 and 4) ----
+    ok("everybody sees only their own [2]", {t["number"] for t in s.ask("GET", "/v1/tickets", who=sam)[1]} == {S} and A in {t["number"] for t in s.ask("GET", "/v1/tickets", who=alex)[1]}); m = {"text": "Any news?"}
+    tries = lambda n: [("GET", f"/v1/tickets/{n}", None), ("GET", f"/v1/tickets/{n}/files/1", None), ("DELETE", f"/v1/tickets/{n}/files", None), ("PUT", f"/v1/tickets/{n}/messages/{new()}", m), ("PUT", f"/v1/tickets/{n}/state", {"turn": 1, "state": "closed", "reason": "withdrawn"})]
+    mine, none = [s.ask(*t, sam) for t in tries(A)], [s.ask(*t, sam) for t in tries(999999)]; ok("the ticket of another is like one that does not exist [2]", mine == none and all(x[0] == 404 for x in mine)); ok("nothing of it was changed", base.sql(f"select state, turn from tickets where id = {A}") == "new|1" and base.sql(f"select count(*) from messages where ticket = {A}") == "0")
+    ok("a person is nobody in the desk, whatever the app may do [5]", all(s.ask(meth, p, b"{}" if meth == "PUT" else None, Person(i, "p", ALL + " " + DESK))[0] == 403 for meth, p in places if "/desk/" in p) and s.ask("GET", "/v1/desk/tickets", who=alex)[0] == 403)
+
+    # ---- the desk ----
+    st, r = s.ask("PUT", f"/v1/reports/{new()}", report("A folder of somebody else opens", "security-report"), alex); X = int(r["reference"]); M = int(s.ask("PUT", f"/v1/reports/{new()}", report("Songs skip", product="music"), sam)[1]["reference"]); N = int(s.ask("PUT", f"/v1/reports/{new()}", report("Where is it?", "help-request", None), sam)[1]["reference"])
+    seen = lambda w: {t["number"] for t in s.ask("GET", "/v1/desk/tickets", who=w)[1]}; ok("the administrator sees all", {A, S, F, X, M, N} <= seen(boss) and s.ask("GET", "/v1/desk/me", who=boss)[1] == {"role": "administrator"})
+    s.ask("GET", "/v1/tickets", who=helper); folk = {p["name"]: p for p in s.ask("GET", "/v1/desk/people", who=boss)[1]}; H, B = folk["Helper"]["id"], folk["Boss"]["id"]; ok("names come from Identity", {"Alex", "Sam", "Boss", "Helper"} <= set(folk))
+    make = lambda w, p, role, products=(): s.ask("PUT", f"/v1/desk/people/{p}", {"role": role, "products": list(products)}, w)[0]
+    ok("only an administrator makes helpers", make(alex, H, "helper", ["drive"]) == 403 and make(helper, H, "administrator") == 403); ok("and has to have signed in just now", make(boss.token(auth_time=int(time.time()) - 900), H, "helper", ["drive"]) == 403); ok("nobody changes their own role", make(boss, B, "person") == 403); ok("refused: roles that make no sense", [make(boss, H, "king"), make(boss, H, "person", ["drive"]), make(boss, H, "helper", ["../x"]), make(boss, 99999, "helper")] == [400, 400, 400, 404])
+    ok("a helper is made", make(boss, H, "helper", ["drive"]) == 200); v = seen(helper); ok("a helper sees their products, and never a security report [5]", {A, S, F} <= v and not v & {X, M, N}, sorted(v & {A, S, F, X, M, N}))
+    desk = lambda n: [("GET", f"/v1/desk/tickets/{n}", None), ("GET", f"/v1/desk/tickets/{n}/files/1", None), ("PUT", f"/v1/desk/tickets/{n}/messages/{new()}", m), ("PUT", f"/v1/desk/tickets/{n}/notes/{new()}", m), ("PUT", f"/v1/desk/tickets/{n}/state", {"turn": 1, "state": "looking"})]
+    ok("what a helper may not see is like nothing, in every function [5]", all([s.ask(*t, helper) for t in desk(n)] == [s.ask(*t, helper) for t in desk(999999)] for n in (X, M, N)) and base.sql(f"select count(*) from tickets where id in ({X},{M},{N}) and turn > 1") == "0"); ok("people and changes are for the administrator only", s.ask("GET", "/v1/desk/people", who=helper)[0] == 403 and s.ask("GET", "/v1/desk/changes", who=helper)[0] == 403)
+    ok("reading in the desk does not allow writing", s.ask("PUT", f"/v1/desk/tickets/{A}/state", {"turn": 1, "state": "looking"}, boss.token(scope="support.desk.read"))[0] == 403)
+    secret, k = "NOTE-" + secrets.token_hex(8), new(); ok("a note is kept, once", [s.ask("PUT", f"/v1/desk/tickets/{A}/notes/{k}", {"text": secret}, helper)[0] for _ in range(2)] == [201, 200] and [n["text"] for n in s.ask("GET", f"/v1/desk/tickets/{A}", who=boss)[1]["notes"]] == [secret])
+    k = new(); ok("an answer arrives, once", [s.ask("PUT", f"/v1/desk/tickets/{A}/messages/{k}", {"text": "Which version?"}, helper)[0] for _ in range(2)] == [201, 200]); ok("an answer number is not used twice", s.ask("PUT", f"/v1/desk/tickets/{A}/messages/{k}", {"text": "Other"}, helper)[0] == 409)
+    t = s.ask("GET", f"/v1/tickets/{A}", who=alex)[1]; ok("the person reads it, with a name", [(x["support"], x["name"], x["text"]) for x in t["messages"]] == [(True, "Helper", "Which version?")] and t["report"]["fields"]["summary"] == "Folder is empty" and "notes" not in t); ok("no note reaches the person anywhere [6]", not any(secret in json.dumps(s.ask("GET", p, who=alex)[1]) for p in ("/v1/tickets", f"/v1/tickets/{A}", f"/v1/reports/{n1}")))
+    state = lambda w, n, turn, st, reason=None, d="desk/": s.ask("PUT", f"/v1/{d}tickets/{n}/state", {"turn": turn, "state": st, **({"reason": reason} if reason else {})}, w)
+    ok("the desk moves a ticket on", state(helper, A, 1, "waiting") == (200, {"turn": 2})); ok("two at once don't overwrite each other", state(boss, A, 1, "fixing")[0] == 409); ok("refused: states that make no sense", [state(boss, A, 2, "gone")[0], state(boss, A, 2, "closed")[0], state(boss, A, 2, "closed", "because")[0], state(boss, A, 2, "new", "fixed")[0]] == [400] * 4)
+    s.ask("PUT", f"/v1/tickets/{A}/messages/{new()}", {"text": "1.4.0"}, alex); t = s.ask("GET", f"/v1/tickets/{A}", who=alex)[1]; ok("an answer moves on what waited for it", (t["state"], t["turn"]) == ("looking", 3)); ok("a person can't say that it works before there is a fix", state(alex, A, 3, "closed", "fixed", "")[0] == 404 and state(alex, A, 3, "fixing", None, "")[0] == 403)
+    state(boss, A, 3, "check"); ok("the person says whether a fix works", state(alex, A, 4, "looking", None, "")[0] == 200 and state(boss, A, 5, "check")[0] == 200 and state(alex, A, 6, "closed", "fixed", "")[0] == 200); s.ask("PUT", f"/v1/tickets/{A}/messages/{new()}", {"text": "It is back"}, alex); ok("writing again opens it again", s.ask("GET", f"/v1/tickets/{A}", who=alex)[1]["state"] == "new"); ok("a person can take a ticket back", state(alex, A, 8, "closed", "withdrawn", "") == (200, {"turn": 9}))
+    ok("refused: empty, long and strange messages", [s.ask("PUT", f"/v1/tickets/{A}/messages/{new()}", b, alex)[0] for b in ({"text": " "}, {"text": "x" * 8001}, {"text": "a\0"}, {}, b"no", {"text": 5})] == [400] * 6)
+    ok("a person deletes their pictures, and they are gone [34]", s.ask("DELETE", f"/v1/tickets/{F}/files", who=alex)[0] == 200 and s.ask("GET", f"/v1/tickets/{F}/files/1", who=alex)[0] == 404 and s.ask("GET", f"/v1/desk/tickets/{F}/files/1", who=boss)[0] == 404 and base.sql(f"select count(*) from files where sha256 in ('{sha(pic)}', '{sha(log)}')") == "0" and all(f["removed"] for f in s.ask("GET", f"/v1/tickets/{F}", who=alex)[1]["files"])); ok("the receipt is still true after that", s.ask("PUT", f"/v1/reports/{rf}", bf, alex)[0] == 200)
+    make(boss, H, "person"); ok("a helper who is one no more is out at once", s.ask("GET", "/v1/desk/tickets", who=helper)[0] == 403)
+
+    # ---- programs without a person (border 8) ----
+    ok("a program reports a problem of its own product [29]", s.ask("PUT", f"/v1/reports/{new()}", report("Disk is full", product="backup"), robot)[0] == 201); ok("and nothing else [29]", [s.ask("PUT", f"/v1/reports/{new()}", report(), robot)[0], s.ask("PUT", f"/v1/reports/{new()}", report("x", "help-request", "backup"), robot)[0], s.ask("GET", "/v1/tickets", who=robot)[0], s.ask("GET", "/v1/desk/tickets", who=robot)[0]] == [403] * 4)
+    greedy = Person(i, "robot2", ALL + " " + DESK, "backup-worker", auth_time=None); ok("more permissions don't help it", [s.ask(meth, p, b"{}" if meth == "PUT" else None, greedy)[0] for meth, p in places] == [403] * len(places)); robot.t = None
+    res = [s.ask("PUT", f"/v1/reports/{new()}", report(f"Again {n}", product="backup"), robot)[0] for n in range(70)]; ok("a program that crashes without end is slowed down, and others still get through [40]", res[:59] == [201] * 59 and set(res[59:]) == {429} and s.ask("PUT", f"/v1/reports/{new()}", report("Me too"), alex)[0] == 201, res.count(201))
+
+    # ---- what is kept (border 7) ----
+    log_ = s.ask("GET", "/v1/desk/changes", who=boss)[1]; what = [c["what"] for c in log_]; ok("every change is written down, with who, and old and new [32]", {"administrator", "reported", "message", "note", "state", "role", "evidence deleted"} <= set(what) and next(c for c in log_ if c["what"] == "role") | {"id": 0, "at": 0} == {"id": 0, "at": 0, "who": "Boss", "address": "127.0.0.1", "about": "Helper", "what": "role", "old": "person", "new": "helper drive", "ticket": None})
+    ok("the server's own account can't change the record [32]", all(base.sql(q, "support_server", fine=False) != 0 for q in ("update changes set what = 'x'", "delete from changes", "truncate changes", "drop table changes", "alter table changes add x int", "delete from tickets", "update tickets set report = ''", "delete from messages", "update messages set text = ''", "delete from notes", "create table x (y int)", "update codi_upgrade set done = 0")) and base.sql("select 1", "support_server") == "1")
+    before = base.sql(f"select state, turn from tickets where id = {S}"); base.sql("revoke insert on changes from support_server"); st = state(boss, S, 1, "looking")[0]; up = s.ask("PUT", f"/v1/reports/{new()}", report(), sam)[0]; count = base.sql("select count(*) from tickets"); base.sql("grant insert on changes to support_server"); ok("a change that can't be recorded is not made [32]", (st, up) == (503, 503) and base.sql(f"select state, turn from tickets where id = {S}") == before and base.sql("select count(*) from tickets") == count)
+    s.ask("GET", "/v1/tickets", who=alex, headers={"X-Forwarded-For": "10.9.9.9, 192.0.2.7"}); s.ask("PUT", f"/v1/tickets/{A}/messages/{new()}", {"text": "from afar"}, alex, {"X-Forwarded-For": "10.9.9.9, 192.0.2.7"}); ok("the address is the one that the program in front saw", base.sql("select address from changes order by id desc limit 1") == "192.0.2.7")
+    ok("another website can't make a browser change something [8]", s.ask("PUT", f"/v1/tickets/{A}/messages/{new()}", m, alex, {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"})[0] == 403); ok("another name for this server is refused", s.ask("GET", "/v1/tickets", who=alex, headers={"Host": "evil.example"})[0] >= 400)
+    ok("other ways to ask are refused", [s.ask(x, "/v1/tickets", None, alex)[0] for x in ("POST", "PATCH")] == [405, 405])
+
+    # ---- outages, and the end ----
+    base.stop(); st = s.ask("PUT", f"/v1/reports/{(o := new())}", body, sam); base.start(); ok("without the database there is no receipt, and it says to come back", st[0] == 503 and "reference" not in st[1]); time.sleep(.5); ok("it goes on by itself", s.ask("PUT", f"/v1/reports/{o}", body, sam)[0] == 201)
+    kept, lock = {}, threading.Lock()
+    crowd = [Person(i, f"crowd{n}") for n in range(12)]
+    def send(n):
+        who, number, text = crowd[n % 12], new(), report(f"Report {n} {'ä' * (n % 300)}")
+        for _ in range(400):
+            try:
+                st, r = s.ask("PUT", f"/v1/reports/{number}", text, who)
+                if st in (200, 201):
+                    with lock: kept[number] = (who, r, text)
+                    return
+            except (OSError, http.client.HTTPException): pass
+            time.sleep(.05)
+    def trouble():
+        while len(kept) < 150: time.sleep(.01)
+        s.p.send_signal(signal.SIGKILL); s.p.wait(); s.start()
+        while len(kept) < 350: time.sleep(.01)
+        base.stop("immediate"); base.start()
+    th = threading.Thread(target=trouble); th.start()
+    with ThreadPoolExecutor(12) as pool: list(pool.map(send, range(600)))
+    th.join(); ok("600 reports survive a killed server and a killed database, with true receipts [30]", len(kept) == 600 and all(s.ask("GET", f"/v1/reports/{n}", who=w)[1] == r and r["sha256"] == sha(t) for n, (w, r, t) in kept.items()) and base.sql("select count(*) = count(distinct (owner, request)) from tickets") == "t")
+    i.published = [i.other]; i.key = i.other; fresh = Person(i, "fresh"); time.sleep(31); ok("new keys of Identity are noticed", s.ask("GET", "/v1/tickets", who=fresh)[0] == 200); ok("and old ones are worth nothing any more", s.ask("GET", "/v1/tickets", who=good)[0] == 401)
+    print(f"      Memory of the server: {s.memory('VmHWM'):.0f} MB at most, {s.memory('VmRSS'):.0f} MB now.")
+    s.p.terminate(); end = s.p.wait(30); s.log.flush(); text = (home / "log").read_text(); ok("it stops in order when it is asked to", end == 0 and s.p.stdout.read() == "ended\n")
+    ok("the log holds no words, names, tokens or keys [35]", not any(x in text for x in ("Photos", "folder", "Größe", secret, "alex", "Alex", alex.sub, good[:40], n1, *base.words.values(), "Bearer")), f"{len(text.splitlines())} lines"); base.stop()
+
+if __name__ == "__main__":
+    home = pathlib.Path(tempfile.mkdtemp(prefix="support-test-")); os.chmod(home, 0o755)
+    try: main(home)
+    finally:
+        subprocess.run(["pkill", "-9", "-f", str(home / "support")], check=False)
+        pid = home / "base" / "d" / "postmaster.pid"
+        if pid.exists(): os.kill(int(pid.read_text().split()[0]), signal.SIGQUIT); time.sleep(.5)
+        shutil.rmtree(home, ignore_errors=True)
+    print(f"{passed} passed, {len(wrong)} wrong"); sys.exit(1 if wrong else 0)

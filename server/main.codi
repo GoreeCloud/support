@@ -1,0 +1,93 @@
+// The server of GoreeCloud Support. See README.md in this folder.
+//   support serve SETTINGS                    answers requests
+//   support prepare SETTINGS                  makes the tables, with the owner's account
+//   support administrator SETTINGS SUBJECT    makes the first administrator
+// SPDX-License-Identifier: AGPL-3.0-only
+use report
+use signin
+use store
+use web
+use std.files
+use std.http
+use std.json
+use std.net
+use std.postgres
+use std.sealing
+use std.signatures
+use std.tasks
+
+fn main() -> ! uses io, net, clock, env, random, fs.read {
+    let a = args()
+    if a.len < 2 or not ["serve", "prepare", "administrator"].contains(a[0]) or a.len != (if a[0] == "administrator" { 3 } else { 2 }) { fail "usage: support serve|prepare SETTINGS, or support administrator SETTINGS SUBJECT" }
+    let s = json.parse(try read_file(a[1])) catch why { fail "the settings are not valid JSON: {why}" }
+    let d = try part(s, "database")
+    let who = if a[0] == "serve" { "server" } else { "owner" }
+    let account = try part(d, who)
+    let host = try said(d, "host")
+    var to = postgres.at(host, try said(d, "name"), try said(account, "name")).with_password(try secret_in(try said(account, "password_file")))
+    to.port = or_else(report.number_in(d, "port"), 5432)
+    to.most = 16
+    match report.text_in(d, "certificates") { Some(f) => to = to.trusting(try read_file(f)), None => {} }
+    // Without encryption only on the same computer, or where somebody has said so on purpose.
+    to.plain = host == "127.0.0.1" or d.get("plain") == Option.Some(json.Json.Bool(true))
+    if a[0] == "prepare" { return print("{try postgres.open(to, fn(db) -> Int! = store.prepare(db, try said(try part(d, "server"), "name")))} new steps") }
+    let i = try part(s, "identity")
+    let issuer = try said(i, "issuer")
+    if a[0] == "administrator" {
+        try postgres.open(to, fn(db) = store.administrator(db, issuer, a[2]))
+        return print("done")
+    }
+    try serve(s, i, issuer, to)
+    print("ended")
+}
+
+fn serve(s: json.Json, i: json.Json, issuer: Text, to: postgres.Server) -> ! uses io, net, clock, random, fs.read {
+    var programs: List[signin.Program] = []
+    match i.get("programs").otherwise(json.Json.Null) {
+        Object(l) => { for f in l { programs.push(signin.Program { client: f.name, product: try report.text_in(i.get("programs").otherwise(json.Json.Null), f.name).or_fail("a program needs a product") }) } }
+        _ => {}
+    }
+    for p in programs { if not report.is_name(p.product) { fail "a program needs a product, such as \"backup\"" } }
+    let trust = match report.text_in(i, "certificates") { Some(f) => [try read_file(f)], None => [] }
+    let who = signin.Settings { issuer: issuer, key: try signatures.private_key(try secret_in(try said(i, "key_file"))), trust: trust, people: try names(i, "people"), programs: programs }
+    let at = store.Place { issuer: issuer, id: try said(s, "id"), files: try sealing.key(try secret_in(try said(s, "files_key_file"))) }
+    if not report.is_name(at.id) { fail "`id` has to be a name such as \"support\"" }
+    var how = http.on(report.number_in(s, "port"))
+    how.place.address = report.text_in(s, "address").otherwise("127.0.0.1")
+    how.place.plain = s.get("plain") == Option.Some(json.Json.Bool(true))
+    how.body = 10000000
+    how.names = try names(s, "names")
+    try postgres.open(to, fn(db) -> ! {
+        try store.ready(db)
+        try signin.open(who, fn(identity) = tasks.share(0, fn(uploads) = net.listen(how.place, fn(l) -> ! {
+            print("port {l.port}")
+            let site = web.Site { db: db, identity: identity, at: at, files: uploads, proxy: s.get("proxy") == Option.Some(json.Json.Bool(true)) }
+            let both = try tasks.both(fn() -> Bool! {
+                try http.serve_calls_at(l, how, fn(x) = web.answer(site, x, trouble), trouble)
+                return true
+                }, fn() -> Bool! {
+                    while not net.stopping() {
+                        let gone = store.tidy(db) catch why { trouble("tidying up: {why}"); 0 }
+                        for m in 0..600 { if not net.stopping() { try tasks.sleep(1000) } }
+                    }
+                    return true
+            })
+        })))
+    })
+}
+fn trouble(why: Text) uses io { print_error("trouble: {why}") }
+
+fn part(j: json.Json, name: Text) -> json.Json! = j.get(name).or_fail("`{name}` is missing in the settings")
+fn said(j: json.Json, name: Text) -> Text! = report.text_in(j, name).or_fail("`{name}` is missing in the settings")
+fn names(j: json.Json, name: Text) -> List[Text]! {
+    var out: List[Text] = []
+    match try part(j, name) { List(l) => { for e in l { match e { Text(t) => out.push(t), _ => fail "`{name}` has to be a list of names" } } }, _ => fail "`{name}` has to be a list of names" }
+    return out
+}
+fn or_else(n: Int, other: Int) -> Int = if n > 0 { n } else { other }
+// A key or password in a file of its own, which nobody else on the computer may read.
+fn secret_in(path: Text) -> Secret[Text]! uses fs.read {
+    let f = try files.read(path, 65536)
+    if f.info.mode & 63 != 0 { fail "others can read {path}; allow it to the owner only (chmod 600)" }
+    return secret(f.data.trim())
+}

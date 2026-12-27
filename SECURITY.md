@@ -1,6 +1,6 @@
 # Security and privacy
 
-> Planned. Nothing here is implemented or tested yet. What can go wrong, what stops it and how that is tested is in the [threat model](docs/THREAT-MODEL.md).
+> The [server](server/README.md) shows rules 2, 5 and 6 in its tests, and rule 1 with a stand-in for Identity. Nothing runs yet, and the rest is planned. What can go wrong, what stops it and how that is tested is in the [threat model](docs/THREAT-MODEL.md).
 
 ## Rules
 1. **Sign-in:** GoreeCloud Identity only. There is no open sign-up. An administrator adds people and helpers, and the server enforces it.
@@ -8,7 +8,7 @@
 3. **Installations are separate.** No address is built in. A missing address switches sending off and offers a file instead. No server is ever a fallback for another.
 4. **Nothing is published automatically.** A person with the right to publish sees the exact public text, with names and evidence removed, and confirms it.
 5. **Security problems** go to a separate private queue that helpers cannot see.
-6. **Attachments** are only pictures and plain text at first. They have limits for size and type, are checked for malware, lose their picture metadata, are stored encrypted, and are never opened under the server's own address.
+6. **Attachments** are only pictures and plain text at first. They have limits for size and type, are refused if they hold more than the picture, are stored encrypted, and are never opened under the server's own address.
 7. **Reports are untrusted text.** AI and MCP treat them as data and cannot follow instructions inside them.
 8. **Limits** apply to each person, device and address.
 9. **The form without sign-in** can only write, and its private code opens nothing but the reply. It never proves who wrote, gives the same answer whether or not an account exists, and its code cannot be guessed.
@@ -28,6 +28,6 @@ Use [private vulnerability reporting](https://github.com/GoreeCloud/support/secu
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.2 |
+| Internal document revision | rev.3 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T04:36:59+00:00 |
+| Last edited | 2026-12-27T06:08:49+00:00 |

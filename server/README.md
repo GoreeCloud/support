@@ -1,0 +1,97 @@
+# Support Server
+
+The core of the server, in [Codi](https://github.com/GoreeCloud/codi) with PostgreSQL. It takes reports with pictures, gives receipts, keeps tickets with their conversation, and decides who may see what.
+
+> **In development. Do not use it yet.** It runs nowhere, has no screens, and was only tested with a stand-in for GoreeCloud Identity.
+
+| File | Job |
+| --- | --- |
+| [`report.codi`](report.codi) | Reads a report in the [shared format](https://github.com/GoreeCloud/gc-ui/blob/main/docs/UNIVERSAL_SUPPORT.md#report-format-version-3), to the last byte |
+| [`picture.codi`](picture.codi) | Looks into every file, and refuses what is more than a picture or plain text |
+| [`signin.codi`](signin.codi) | Asks Identity who somebody is, by its [rules for services](https://github.com/GoreeCloud/identity/blob/main/docs/SERVICE-ACCESS-TOKENS.md) |
+| [`store.codi`](store.codi), [`tables-1.sql`](tables-1.sql) | Everything that is kept, and the one rule about who sees it |
+| [`web.codi`](web.codi) | The addresses, and the permission that each one needs |
+| [`main.codi`](main.codi) | Settings and start |
+| [`test.py`](test.py) | More than 100 checks of what has to work and what has to be refused |
+| [`examples.json`](examples.json) | The [examples](https://github.com/GoreeCloud/gc-ui/blob/ed63fb2e6a0c7cccdc473877f8c500332eb347eb/lab/support/examples.json) of the shared format, unchanged, from GoreeCloud UI (MIT) |
+
+## Addresses
+
+All start with `/v1`, speak JSON and need `Authorization: Bearer` with an access token for `support-api`. Only `/health` does not.
+
+| For a person | |
+| --- | --- |
+| `PUT /files/SHA256` | Sends a file, before the report that names it |
+| `PUT /reports/REQUEST` | Sends a report. The answer is the receipt, or the list of files that are missing |
+| `GET /reports/REQUEST` | The receipt again, or `unknown` |
+| `GET /tickets`, `GET /tickets/N` | Own tickets, and one of them with its messages |
+| `GET /tickets/N/files/PLACE`, `DELETE /tickets/N/files` | One file, or delete all of them |
+| `PUT /tickets/N/messages/REQUEST` | Writes something: `{"text": "…"}` |
+| `PUT /tickets/N/state` | Takes it back, or says whether a fix works: `{"turn": 4, "state": "closed", "reason": "fixed"}` |
+
+| For the desk, below `/desk` | |
+| --- | --- |
+| `GET /me`, `GET /tickets?state=`, `GET /tickets/N`, `GET /tickets/N/files/PLACE` | Own role, the queue, one ticket with its private notes, a file |
+| `PUT /tickets/N/messages/REQUEST`, `PUT /tickets/N/notes/REQUEST`, `PUT /tickets/N/state` | Answers, notes and states |
+| `GET /people`, `PUT /people/ID`, `GET /changes` | For the administrator: who helps with which products, and the record of changes |
+
+Lists come in parts of 100. `?after=` with the last number gives the next part. `turn` counts the changes of a ticket: if somebody else was faster, nothing is overwritten.
+
+## Permissions
+
+These names are **proposed** and wait for the founder's yes before Identity gets them. A permission alone opens nothing: Support still looks at whose ticket it is, and at the role.
+
+| Name | Allows |
+| --- | --- |
+| `support.tickets.read`, `support.tickets.write` | A person's own tickets, in every app with a Support section |
+| `support.reports.create` | A service without a person reports problems of its own product |
+| `support.desk.read`, `support.desk.write` | Support Desk, for helpers and administrators |
+
+Every request is checked with Identity while it waits. A blocked account or a sign-out counts at the next request. If Identity is away, nobody gets in.
+
+## Settings
+
+One JSON file. Every key and password stands in a file of its own that only the server's account may read.
+
+```json
+{
+  "id": "support", "address": "127.0.0.1", "port": 8080, "names": ["support.example.org"], "proxy": true,
+  "files_key_file": "/etc/support/files.key",
+  "identity": {
+    "issuer": "https://identity.example.org/realms/family", "key_file": "/etc/support/identity.key",
+    "people": ["support-web", "drive-android"], "programs": {"backup-worker": "backup"}
+  },
+  "database": {
+    "host": "127.0.0.1", "port": 5432, "name": "support",
+    "owner": {"name": "support_owner", "password_file": "/etc/support/owner.password"},
+    "server": {"name": "support_server", "password_file": "/etc/support/server.password"}
+  }
+}
+```
+
+- `support prepare SETTINGS` makes the tables with the owner's account. `support administrator SETTINGS SUBJECT` makes the first administrator, by the name that Identity gives. `support serve SETTINGS` starts the server, with an account that cannot change the record of changes. It refuses to start with a stronger one.
+- `proxy` is only for a server that nobody can reach except the program in front of it.
+- **Set these in its environment:** `MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=1048576 MALLOC_MMAP_THRESHOLD_=262144`. Without them it needed 260 MB after many large pictures. With them it was 48 MB at most, and 17 MB afterwards.
+
+## Try it
+
+```
+codi build server/main.codi -o support
+python3 server/test.py path/to/codi
+```
+
+The test needs Linux, Python 3, OpenSSL, a C compiler and PostgreSQL's server programs. It starts everything by itself in a temporary folder and removes it.
+
+## Not there yet
+
+- A test with GoreeCloud Identity itself, and on a real server.
+- The form without sign-in, export and import, deleting after 30 days and one year, search, joining tickets, setup with a one-time code.
+- A test of backup and restore, a real power cut, and hours of random input.
+- Pages of other apps can't call it from a browser yet.
+
+| Document control | Value |
+| --- | --- |
+| Status | In development |
+| Internal document revision | rev.1 |
+| External document version | 1.0.0 |
+| Last edited | 2026-12-27T06:08:49+00:00 |

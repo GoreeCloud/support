@@ -1,0 +1,145 @@
+// Looks into a file that came from outside. It decides by the content, and never by the name or by what somebody says it is.
+//
+// Apps draw a new picture before they send one, so an honest one holds nothing but the picture. One that holds more, such as the
+// place where it was taken, a comment, or a second file behind the end, is refused. It is never changed, because the receipt
+// names the checksum of exactly these bytes.
+// SPDX-License-Identifier: AGPL-3.0-only
+use report
+
+const MOST_SIDE = 12000
+const MOST_DOTS = 50000000
+const MORE = "this picture holds more than a picture"
+
+pub fn check(data: Text, mime: Text) -> ! {
+    match mime {
+        "image/png" => return png(data)
+        "image/jpeg" => return jpeg(data)
+        "image/webp" => return webp(data)
+        "text/plain" => { if not report.is_clean(data, true) { fail "this is not plain text" } }
+        _ => fail "this kind of file is not accepted"
+    }
+}
+// Before anybody unpacks it: a tiny file can claim an enormous picture.
+fn fits(width: Int, height: Int) -> ! {
+    if width < 1 or height < 1 { fail "this picture is empty" }
+    if width > MOST_SIDE or height > MOST_SIDE or width * height > MOST_DOTS { fail "this picture has too many dots" }
+}
+fn big(d: Text, at: Int, count: Int) -> Int {
+    var n = 0
+    for i in 0..count { n = n * 256 + d.byte(at + i) }
+    return n
+}
+fn small(d: Text, at: Int, count: Int) -> Int {
+    var n = 0
+    for i in 0..count { n += d.byte(at + i) << (8 * i) }
+    return n
+}
+fn need(d: Text, end: Int) -> ! { if end > d.len { fail "this picture is cut off" } }
+
+fn png(d: Text) -> ! {
+    if d.len < 8 or big(d, 0, 4) != 2303741511 or big(d, 4, 4) != 218765834 { fail "this is not a PNG picture" }
+    var at = 8
+    var data = false
+    while true {
+        try need(d, at + 12)
+        let size = big(d, at, 4)
+        let name = d.slice(at + 4, at + 8)
+        try need(d, at + 12 + size)
+        if (at == 8) != (name == "IHDR") { fail "this PNG picture is damaged" }
+        match name {
+            "IHDR" => { if size != 13 { fail "this PNG picture is damaged" }; try fits(big(d, at + 8, 4), big(d, at + 12, 4)) }
+            "IDAT" => data = true
+            "IEND" => {
+                if size != 0 or not data { fail "this PNG picture is damaged" }
+                if at + 12 != d.len { fail "there is something behind the end of this picture" }
+                return
+            }
+            _ => {
+                // The palette, see-through parts, and which colors are meant.
+                if not ["PLTE", "tRNS", "sRGB", "gAMA", "cHRM", "sBIT", "pHYs", "bKGD"].contains(name) { fail MORE }
+                if size > 1024 { fail "this PNG picture is damaged" }
+            }
+        }
+        at += 12 + size
+    }
+}
+
+fn jpeg(d: Text) -> ! {
+    if d.len < 4 or big(d, 0, 2) != 65496 { fail "this is not a JPEG picture" }
+    var at = 2
+    var sized = false
+    var data = false
+    while true {
+        try need(d, at + 2)
+        if d.byte(at) != 255 { fail "this JPEG picture is damaged" }
+        let mark = d.byte(at + 1)
+        if mark == 217 {
+            if not sized or not data { fail "this JPEG picture is damaged" }
+            if at + 2 != d.len { fail "there is something behind the end of this picture" }
+            return
+        }
+        try need(d, at + 4)
+        let size = big(d, at + 2, 2)
+        if size < 2 { fail "this JPEG picture is damaged" }
+        try need(d, at + 2 + size)
+        if mark == 192 or mark == 193 or mark == 194 {
+            // The frame. It says how large the picture is.
+            if sized or size < 8 { fail "this JPEG picture is damaged" }
+            try fits(big(d, at + 7, 2), big(d, at + 5, 2))
+            sized = true
+        } else if mark == 218 {
+            if not sized { fail "this JPEG picture is damaged" }
+        } else if mark == 224 {
+            // The plain header of the format, without its small preview.
+            if size != 16 or d.slice(at + 4, at + 9) != "JFIF\0" { fail MORE }
+        } else if mark == 238 {
+            // Which colors are meant.
+            if size != 14 or d.slice(at + 4, at + 9) != "Adobe" { fail MORE }
+        } else if mark != 219 and mark != 196 and mark != 221 { fail MORE } // Else it is one of the tables.
+        at += 2 + size
+        if mark == 218 {
+            // The dots themselves. A 255 in them is followed by 0, or by a mark for a new start.
+            data = true
+            while true {
+                try need(d, at + 2)
+                if d.byte(at) == 255 { let next = d.byte(at + 1); if next != 0 and not (next >= 208 and next <= 215) { break }; at += 2 } else { at += 1 }
+            }
+        }
+    }
+}
+
+fn webp(d: Text) -> ! {
+    if d.len < 20 or d.slice(0, 4) != "RIFF" or d.slice(8, 12) != "WEBP" { fail "this is not a WebP picture" }
+    if small(d, 4, 4) + 8 != d.len { fail "there is something behind the end of this picture" }
+    var at = 12
+    var data = false
+    while at < d.len {
+        try need(d, at + 8)
+        let name = d.slice(at, at + 4)
+        let size = small(d, at + 4, 4)
+        try need(d, at + 8 + size + (size & 1))
+        match name {
+            "VP8X" => {
+                // Only the flag for see-through parts. No moving pictures, notes or color files.
+                if at != 12 or size != 10 { fail "this WebP picture is damaged" }
+                if d.byte(at + 8) & 239 != 0 { fail MORE }
+                try fits(small(d, at + 12, 3) + 1, small(d, at + 15, 3) + 1)
+            }
+            "ALPH" => {}
+            "VP8 " => {
+                if data or size < 10 or big(d, at + 11, 3) != 10289450 { fail "this WebP picture is damaged" }
+                try fits(small(d, at + 14, 2) & 16383, small(d, at + 16, 2) & 16383)
+                data = true
+            }
+            "VP8L" => {
+                if data or size < 5 or d.byte(at + 8) != 47 { fail "this WebP picture is damaged" }
+                let sides = small(d, at + 9, 4)
+                try fits((sides & 16383) + 1, (sides >> 14 & 16383) + 1)
+                data = true
+            }
+            _ => fail MORE
+        }
+        at += 8 + size + (size & 1)
+    }
+    if not data { fail "this WebP picture is damaged" }
+}

@@ -1,0 +1,13 @@
+// For the tests: says what the reader of reports, or the picture check, makes of each file.
+//   look report FILE...    look image/png FILE...
+// SPDX-License-Identifier: AGPL-3.0-only
+use picture
+use report
+
+fn main() -> ! uses io, env, fs.read {
+    let a = args()
+    for i in 1..a.len {
+        let data = try read_file(a[i])
+        print(if a[0] == "report" { "ok {(report.read(data) catch why { print("no: {why}"); continue }).title}" } else { picture.check(data, a[0]) catch why { print("no: {why}"); continue }; "ok" })
+    }
+}

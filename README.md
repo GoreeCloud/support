@@ -8,7 +8,7 @@ A self-hosted support desk and bug reporter in one. People report a problem, ask
 
 It is free and open source. There are no ads, trackers or paid features, and AI is optional and off.
 
-> **Planning.** This repository holds documents and one [proof](proof/README.md): a small test service in Codi that lost none of 10,000 made-up reports, although it was killed on the way. There is no app, server or release to use yet.
+> **In development.** The core of the [server](server/README.md) exists and passes its tests with a stand-in for GoreeCloud Identity. It runs nowhere yet. There is no app and no release to use.
 
 ## What will set it apart
 
@@ -52,6 +52,6 @@ Your Support will use your own server, names, keys and accounts. No GoreeCloud a
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.4 |
+| Internal document revision | rev.5 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T04:36:59+00:00 |
+| Last edited | 2026-12-27T06:08:49+00:00 |

@@ -1,6 +1,6 @@
 # Architecture
 
-Planned. Nothing here is built, except for a [proof](../proof/README.md) of the server's language.
+Planned. The core of the [server](../server/README.md) is in development, after a [proof](../proof/README.md) of its language. The rest is not built.
 
 ## Parts
 
@@ -74,6 +74,6 @@ Everything exports as Markdown and JSON with attachments, and imports again.
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.3 |
+| Internal document revision | rev.4 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T05:13:49+00:00 |
+| Last edited | 2026-12-27T06:08:49+00:00 |
