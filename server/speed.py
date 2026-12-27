@@ -49,5 +49,7 @@ def main(home):
 if __name__ == "__main__":
     home = pathlib.Path(tempfile.mkdtemp(prefix="support-speed-")); os.chmod(home, 0o755)
     try: main(home)
-    finally: t.subprocess.run(["pkill", "-9", "-f", str(home)], check=False); time.sleep(.5); shutil.rmtree(home, ignore_errors=True)
+    finally:
+        if shutil.which("pkill"): t.subprocess.run(["pkill", "-9", "-f", str(home)], check=False); time.sleep(.5)
+        shutil.rmtree(home, ignore_errors=True)
     print(f"{t.passed} passed, {len(t.wrong)} wrong"); sys.exit(1 if t.wrong else 0)
