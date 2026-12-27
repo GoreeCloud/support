@@ -196,6 +196,10 @@ pub fn submit(db: postgres.Database, at: Place, me: Me, request: Text, body: Tex
     match me.product { Some(p) => { if told.product != Option.Some(p) or told.kind != "bug-report" { return Outcome.No(403, "this program reports problems of its own product only") } }, None => {} }
     let digest = hash.sha256(body)
     return db.change(fn(t) -> Outcome! {
+        // Everything that is looked at here belongs to one person, so it is enough that each person's reports come one after another.
+        // Otherwise the database would let strangers' reports collide too, and after many tries refuse one.
+        let turns = try t.run("set local transaction_isolation = 'read committed'")
+        let mine = try t.run("select 1 from people where id = {me.id} for no key update")
         match try t.first("select id, digest, received from tickets where owner = {me.id} and request = {request}::uuid") {
             Some(old) => return if try old.text("digest") == digest { Outcome.Fine(try receipt(at, request, old)) } else { Outcome.No(409, "this request number was used for another report") }
             None => {}

@@ -380,6 +380,16 @@ def main(home):
     greedy = Person(i, "robot2", ALL + " " + DESK, "backup-worker", auth_time=None); ok("more permissions don't help it", [s.ask(meth, p, b"{}" if meth == "PUT" else None, greedy)[0] for meth, p in places] == [403] * len(places)); robot.t = None
     res = [s.ask("PUT", f"/v1/reports/{new()}", report(f"Again {n}", product="backup"), robot)[0] for n in range(70)]; ok("a program that crashes without end is slowed down, and others still get through [40]", res[:59] == [201] * 59 and set(res[59:]) == {429} and s.ask("PUT", f"/v1/reports/{new()}", report("Me too"), alex)[0] == 201, res.count(201))
 
+    rush = Person(i, "rush"); rush.token()
+    with ThreadPoolExecutor(12) as pool: res = list(pool.map(lambda n: s.ask("PUT", f"/v1/reports/{new()}", report(f"Quick {n}"), rush)[0], range(72)))
+    ok("the limit holds also for many at the same moment [40]", res.count(201) == 60 and res.count(429) == 12, (res.count(201), res.count(429)))
+    crowd = [Person(i, f"crowd{n}") for n in range(12)]; [s.ask("GET", "/v1/tickets", who=w) for w in crowd]; lost = lambda: (time.sleep(1.5), int(base.sql("select xact_rollback from pg_stat_database where datname = 'support'")))[1]; before = lost()
+    with ThreadPoolExecutor(12) as pool: res = list(pool.map(lambda n: s.ask("PUT", f"/v1/reports/{new()}", report(f"Crowd {n}"), crowd[n % 12])[0], range(480)))
+    ok("strangers' reports never get in each other's way", res == [201] * 480 and lost() == before, lost() - before)
+
+    hold = threading.Thread(target=lambda: base.sql(f"begin; select 1 from people where subject = '{crowd[0].sub}' for no key update; select pg_sleep(2); commit")); hold.start(); time.sleep(.5); start = time.monotonic(); a = s.ask("PUT", f"/v1/reports/{new()}", report("Beside"), crowd[1])[0]; beside = time.monotonic() - start; b = s.ask("PUT", f"/v1/reports/{new()}", report("In turn"), crowd[0])[0]; turn = time.monotonic() - start; hold.join()
+    ok("one person's reports come one after another, and nobody else waits for them", (a, b) == (201, 201) and beside < .5 and turn > 1, f"{beside:.2f} s and {turn:.2f} s")
+
     # ---- what is kept (border 7) ----
     log_ = s.ask("GET", "/v1/desk/changes", who=boss)[1]; what = [c["what"] for c in log_]; ok("every change is written down, with who, and old and new [32]", {"administrator", "reported", "message", "note", "state", "role", "evidence deleted"} <= set(what) and next(c for c in log_ if c["what"] == "role") | {"id": 0, "at": 0} == {"id": 0, "at": 0, "who": "Boss", "address": "127.0.0.1", "about": "Helper", "what": "role", "old": "person", "new": "helper drive", "ticket": None})
     ok("the server's own account can't change the record [32]", all(base.sql(q, "support_server", fine=False) != 0 for q in ("update changes set what = 'x'", "delete from changes", "truncate changes", "drop table changes", "alter table changes add x int", "delete from tickets", "update tickets set report = ''", "delete from messages", "update messages set text = ''", "delete from notes", "create table x (y int)", "update codi_upgrade set done = 0")) and base.sql("select 1", "support_server") == "1")
