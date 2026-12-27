@@ -10,7 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 REQUIRED = [
     "README.md", "LICENSE", "AGENTS.md", "SECURITY.md",
     "docs/CHANGELOGS.md", "docs/IMPLEMENTED FEATURES.md", "docs/PLANNED FEATURES.md",
-    "docs/ROADMAP.md", "docs/ARCHITECTURE.md", "docs/COMPETITIVE-OBJECTIVES.md", "docs/INTEGRATIONS.md",
+    "docs/ROADMAP.md", "docs/ARCHITECTURE.md", "docs/COMPETITIVE-OBJECTIVES.md", "docs/INTEGRATIONS.md", "docs/THREAT-MODEL.md",
 ]
 errors = [f"missing: {name}" for name in REQUIRED if not (ROOT / name).is_file()]
 

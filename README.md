@@ -38,7 +38,7 @@ The form and preview come from the [report contract](https://github.com/GoreeClo
 - [Architecture](docs/ARCHITECTURE.md)
 - [Integrations](docs/INTEGRATIONS.md)
 - [Competitive objectives](docs/COMPETITIVE-OBJECTIVES.md)
-- [Security and privacy](SECURITY.md)
+- [Security and privacy](SECURITY.md) and the [threat model](docs/THREAT-MODEL.md)
 - [Changelogs](docs/CHANGELOGS.md)
 
 ## Running your own
@@ -52,6 +52,6 @@ Your Support will use your own server, names, keys and accounts. No GoreeCloud a
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.3 |
+| Internal document revision | rev.4 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-26T23:44:58+00:00 |
+| Last edited | 2026-12-27T04:36:59+00:00 |
