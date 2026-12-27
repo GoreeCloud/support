@@ -1,5 +1,8 @@
 # Changelogs
 
+## December 27, 2026 — tested with the real Identity
+- The server passed with GoreeCloud Identity's own engine in throwaway realms: people, helpers, services, sign-out, blocked accounts and unknown keys. It needed no change. The test is part of [Identity's own check](https://github.com/GoreeCloud/identity/blob/main/tools/support_fixture.py) from now on.
+
 ## December 27, 2026 — deleting in time
 - The server passed a rehearsal with the engine version that GoreeCloud Identity uses: people, helpers, services, sign-out, blocked accounts and unknown keys. It needed no change. The check with Identity itself is [on its way](https://github.com/GoreeCloud/identity/pull/80).
 - `support keep` deletes pictures and logs 30 days after a ticket is closed, conversations after one year and network addresses after 30 days. The times can be changed. It has a database account of its own.
@@ -36,6 +39,6 @@ No version was ever released.
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.7 |
+| Internal document revision | rev.8 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T07:11:46+00:00 |
+| Last edited | 2026-12-27T13:32:12+00:00 |

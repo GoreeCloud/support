@@ -1,6 +1,6 @@
 # Threat model
 
-What can go wrong with Support, what stops it, and the test that has to show it. **It is a plan.** The [server's test](../server/test.py) names the threats that it covers by their number, so far with a stand-in for Identity. The rest is not built.
+What can go wrong with Support, what stops it, and the test that has to show it. **It is a plan.** The [server's test](../server/test.py) names the threats that it covers by their number, with a stand-in for Identity. The real one is part of [Identity's own check](https://github.com/GoreeCloud/identity/blob/main/tools/support_fixture.py). The rest is not built.
 
 It covers the server, the kit inside apps, the pages for people, Support Desk, AI, MCP and connected services. Each installation is separate, so it applies to each one by itself.
 
@@ -143,6 +143,6 @@ With every new border, kind of file, role, connected service or right for an AI.
 | Document control | Value |
 | --- | --- |
 | Status | Plan; nothing built |
-| Internal document revision | rev.3 |
+| Internal document revision | rev.4 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T07:11:46+00:00 |
+| Last edited | 2026-12-27T13:32:12+00:00 |

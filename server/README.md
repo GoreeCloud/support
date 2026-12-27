@@ -2,7 +2,7 @@
 
 The core of the server, in [Codi](https://github.com/GoreeCloud/codi) with PostgreSQL. It takes reports with pictures, gives receipts, keeps tickets with their conversation, and decides who may see what.
 
-> **In development. Do not use it yet.** It runs nowhere and has no screens. It was tested with a stand-in for GoreeCloud Identity, and rehearsed with the engine version that Identity uses. A check with Identity itself is on its way in [its repository](https://github.com/GoreeCloud/identity/pull/80).
+> **In development. Do not use it yet.** It runs nowhere and has no screens. It was tested with the real GoreeCloud Identity in throwaway realms, which is now part of [Identity's own check](https://github.com/GoreeCloud/identity/blob/main/tools/support_fixture.py). The test in this folder uses a stand-in.
 
 | File | Job |
 | --- | --- |
@@ -87,7 +87,7 @@ The test needs Linux, Python 3, OpenSSL, a C compiler and PostgreSQL's server pr
 
 ## Not there yet
 
-- The check with GoreeCloud Identity itself, and a test on a real server.
+- A test on a real server.
 - The form without sign-in, export and import, search, joining tickets, setup with a one-time code.
 - A test of backup and restore, a real power cut, and hours of random input.
 - Pages of other apps can't call it from a browser yet.
@@ -95,6 +95,6 @@ The test needs Linux, Python 3, OpenSSL, a C compiler and PostgreSQL's server pr
 | Document control | Value |
 | --- | --- |
 | Status | In development |
-| Internal document revision | rev.2 |
+| Internal document revision | rev.3 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T07:11:46+00:00 |
+| Last edited | 2026-12-27T13:32:12+00:00 |
