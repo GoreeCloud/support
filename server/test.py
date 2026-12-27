@@ -118,7 +118,7 @@ class Server:
         self.port = int(line.split()[1])
     def ask(self, method, path, body=None, who=None, headers=None):
         c = getattr(local, "c", None)
-        if c is None or local.at != self.port: c = local.c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30); local.at = self.port
+        if c is None or local.at != self.port or time.monotonic() - local.used > 3: c = local.c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30); local.at = self.port; local.used = time.monotonic()
         h = {"Authorization": "Bearer " + (who if isinstance(who, str) else who.token())} if who else {}
         if isinstance(body, (dict, list)): body = json.dumps(body).encode()
         try:
@@ -126,6 +126,7 @@ class Server:
             except (BrokenPipeError, ConnectionResetError): pass  # It may have said no before everything was sent.
             r = c.getresponse(); data = r.read()
         except (OSError, http.client.HTTPException): c.close(); local.c = None; raise
+        local.used = time.monotonic()
         if r.will_close: c.close(); local.c = None
         self.last = r.headers
         try: return r.status, json.loads(data)
@@ -187,7 +188,7 @@ def formats(home):
     ok("honest pictures and logs are accepted", all(seen(m, [d]) == ["ok"] for m, d in good.values()), [n for n, (m, d) in good.items() if seen(m, [d]) != ["ok"]] or len(good))
     p, j, w = png(), good["jpeg"][1], good["webp"][1]; bad = {n: (m, base64.b64decode(d)) for n, (m, d) in BAD.items()}
     bad |= {"png with a note": ("image/png", png(extra=chunk(b"tEXt", b"Comment\0at home"))), "png with a place": ("image/png", png(extra=chunk(b"eXIf", b"MM\0*"))), "png that moves": ("image/png", png(extra=chunk(b"acTL", b"\0" * 8))), "png with an archive behind it": ("image/png", p + b"PK\3\4"), "png of 100,000 by 100,000": ("image/png", png(100000, 100000)), "png of 12,000 by 12,000": ("image/png", png(12000, 12000)), "png without a side": ("image/png", png(0, 8)), "png cut off": ("image/png", p[:-9]), "png that is a jpeg": ("image/png", j),
-            "jpeg with a note": ("image/jpeg", j[:2] + b"\xff\xfe\0\7hello" + j[2:]), "jpeg with a page behind it": ("image/jpeg", j + b"<html>"), "jpeg with a small preview": ("image/jpeg", j[:20] + b"\xff\xe0\0\x0eJFXX\0\x10\0\0\0\0\0" + j[20:]), "jpeg cut off": ("image/jpeg", j[:-2]), "jpeg that is huge": ("image/jpeg", re.sub(rb"(\xff\xc0\0.\x08)....", lambda x: x[1] + b"\xff" * 4, j, flags=re.S)), "webp with something behind it": ("image/webp", w + b"xx"), "webp cut off": ("image/webp", w[:-3]), "webp that is huge": ("image/webp", (lambda x: x[:4] + (len(x) - 8).to_bytes(4, "little") + x[8:])(w[:12] + b"VP8X\x0a\0\0\0\0\0\0\0\xff\xff\xff\xff\xff\xff" + w[12:])),
+            "jpeg with a note": ("image/jpeg", j[:2] + b"\xff\xfe\0\7hello" + j[2:]), "jpeg with a page behind it": ("image/jpeg", j + b"<html>"), "jpeg with a small preview": ("image/jpeg", j[:20] + b"\xff\xe0\0\x0dJFXX\0\x13\1\1\0\0\0" + j[20:]), "jpeg cut off": ("image/jpeg", j[:-2]), "jpeg that is huge": ("image/jpeg", re.sub(rb"(\xff\xc0\0.\x08)....", lambda x: x[1] + b"\xff" * 4, j, flags=re.S)), "webp with something behind it": ("image/webp", w + b"xx"), "webp cut off": ("image/webp", w[:-3]), "webp that is huge": ("image/webp", (lambda x: x[:4] + (len(x) - 8).to_bytes(4, "little") + x[8:])(w[:12] + b"VP8X\x0a\0\0\0\0\0\0\0\xff\xff\xff\xff\xff\xff" + w[12:])),
             "a drawing with a program": ("image/png", b'<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>'), "a page": ("image/jpeg", b"<html><script>1</script>"), "a program": ("image/png", b"\x7fELF" + b"\0" * 60), "a log with bytes": ("text/plain", b"a\0b"), "a log in another code": ("text/plain", b"\xff\xfea\0"), "nothing": ("image/png", b""), "svg by name": ("image/svg+xml", b"<svg/>")}
     through = [n for n, (m, d) in bad.items() if not seen(m, [d])[0].startswith("no: ")]; ok("disguised, oversized, talkative and double files are refused [15][16][17]", not through, through or len(bad))
     count = 0
@@ -323,7 +324,7 @@ def main(home):
     th = threading.Thread(target=trouble); th.start()
     with ThreadPoolExecutor(12) as pool: list(pool.map(send, range(600)))
     th.join(); ok("600 reports survive a killed server and a killed database, with true receipts [30]", len(kept) == 600 and all(s.ask("GET", f"/v1/reports/{n}", who=w)[1] == r and r["sha256"] == sha(t) for n, (w, r, t) in kept.items()) and base.sql("select count(*) = count(distinct (owner, request)) from tickets") == "t")
-    i.published = [i.other]; i.key = i.other; fresh = Person(i, "fresh"); time.sleep(31); local.c = None; ok("new keys of Identity are noticed", s.ask("GET", "/v1/tickets", who=fresh)[0] == 200); ok("and old ones are worth nothing any more", s.ask("GET", "/v1/tickets", who=good)[0] == 401)
+    i.published = [i.other]; i.key = i.other; fresh = Person(i, "fresh"); time.sleep(31); ok("new keys of Identity are noticed", s.ask("GET", "/v1/tickets", who=fresh)[0] == 200); ok("and old ones are worth nothing any more", s.ask("GET", "/v1/tickets", who=good)[0] == 401)
     print(f"      Memory of the server: {s.memory('VmHWM'):.0f} MB at most, {s.memory('VmRSS'):.0f} MB now.")
     s.p.terminate(); end = s.p.wait(30); s.log.flush(); text = (home / "log").read_text(); ok("it stops in order when it is asked to", end == 0 and s.p.stdout.read() == "ended\n")
     ok("the log holds no words, names, tokens or keys [35]", not any(x in text for x in ("Photos", "folder", "Größe", secret, "alex", "Alex", alex.sub, good[:40], n1, *base.words.values(), "Bearer")), f"{len(text.splitlines())} lines"); base.stop()
