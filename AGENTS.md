@@ -3,7 +3,7 @@
 - The icons were approved on December 25, 2026 and live in [brand-assets](https://github.com/GoreeCloud/brand-assets/tree/main/products/support). Change no shape or color without a new approval.
 - No screen is built before the founder has approved its drawing.
 - Everything beneath the interface is written in Codi. If Codi lacks something, build it into Codi.
-- Use the report contract of GoreeCloud UI. Do not build a second form.
+- Use the [report contract](https://github.com/GoreeCloud/gc-ui/blob/main/docs/UNIVERSAL_SUPPORT.md) of GoreeCloud UI, version 3. Do not build a second form or format. Its examples are tests for the server and every kit.
 - Never write cryptography, a sign-in protocol or encryption.
 - Show success only for a verified receipt. After an unclear result, ask for the request number and never send a second copy blindly.
 - Diagnostics and attachments start unselected, and redaction happens on the device.
@@ -23,6 +23,6 @@ Verify: `python3 scripts/check_docs.py`. After a change in `proof/`: `python3 pr
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.4 |
+| Internal document revision | rev.5 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T04:36:59+00:00 |
+| Last edited | 2026-12-27T05:13:49+00:00 |
