@@ -9,7 +9,7 @@ The core of the server, in [Codi](https://github.com/GoreeCloud/codi) with Postg
 | [`report.codi`](report.codi) | Reads a report in the [shared format](https://github.com/GoreeCloud/gc-ui/blob/main/docs/UNIVERSAL_SUPPORT.md#report-format-version-3), to the last byte |
 | [`picture.codi`](picture.codi) | Looks into every file, and refuses what is more than a picture or plain text |
 | [`signin.codi`](signin.codi) | Asks Identity who somebody is, by its [rules for services](https://github.com/GoreeCloud/identity/blob/main/docs/SERVICE-ACCESS-TOKENS.md) |
-| [`store.codi`](store.codi), [`tables-1.sql`](tables-1.sql), [`tables-2.sql`](tables-2.sql) | Everything that is kept, and the one rule about who sees it |
+| [`store.codi`](store.codi), [`tables-1.sql`](tables-1.sql), [`tables-2.sql`](tables-2.sql), [`tables-3.sql`](tables-3.sql) | Everything that is kept, and the one rule about who sees it |
 | [`web.codi`](web.codi) | The addresses, and the permission that each one needs |
 | [`main.codi`](main.codi) | Settings and start |
 | [`test.py`](test.py) | More than 100 checks of what has to work and what has to be refused |
@@ -17,7 +17,7 @@ The core of the server, in [Codi](https://github.com/GoreeCloud/codi) with Postg
 
 ## Addresses
 
-All start with `/v1`, speak JSON and need `Authorization: Bearer` with an access token for `support-api`. Only `/health` does not.
+All start with `/v1`, speak JSON and need `Authorization: Bearer` with an access token for `support-api`. Only `/health` and the form without sign-in do not.
 
 | For a person | |
 | --- | --- |
@@ -33,7 +33,16 @@ All start with `/v1`, speak JSON and need `Authorization: Bearer` with an access
 | --- | --- |
 | `GET /me`, `GET /tickets?state=`, `GET /tickets/N`, `GET /tickets/N/files/PLACE` | Own role, the queue, one ticket with its private notes, a file |
 | `PUT /tickets/N/messages/REQUEST`, `PUT /tickets/N/notes/REQUEST`, `PUT /tickets/N/state` | Answers, notes and states |
+| `DELETE /tickets/N/code` | Ends the private code of a message from the form without sign-in |
 | `GET /people`, `PUT /people/ID`, `GET /changes` | For the administrator: who helps with which products, and the record of changes |
+
+| Without sign-in, below `/outside`. Off until `"outside": true` stands in the settings | |
+| --- | --- |
+| `PUT /messages/REQUEST` | Sends `{"name": "…", "text": "…"}`, the name only if somebody likes. The answer is a private code |
+| `GET /answer` | The conversation, with the code in the header `X-Support-Code` |
+| `PUT /answer/messages/REQUEST`, `PUT /answer/done` | Writes something more, or says that it works |
+
+**Such a message never proves who wrote it.** The desk gets `outside: true` and the written name apart from real senders, and has to show that. Nobody's sign-in may be changed because of it alone. The form never looks at an account, takes no files, and has limits for each address and for everybody together. A code ends 30 days after the ticket is closed.
 
 Lists come in parts of 100. `?after=` with the last number gives the next part. `turn` counts the changes of a ticket: if somebody else was faster, nothing is overwritten.
 
@@ -88,13 +97,13 @@ The test needs Linux, Python 3, OpenSSL, a C compiler and PostgreSQL's server pr
 ## Not there yet
 
 - A test on a real server.
-- The form without sign-in, export and import, search, joining tickets, setup with a one-time code.
+- Export and import, search, joining tickets, setup with a one-time code.
 - A test of backup and restore, a real power cut, and hours of random input.
 - Pages of other apps can't call it from a browser yet.
 
 | Document control | Value |
 | --- | --- |
 | Status | In development |
-| Internal document revision | rev.3 |
+| Internal document revision | rev.4 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T13:32:12+00:00 |
+| Last edited | 2026-12-27T13:41:24+00:00 |

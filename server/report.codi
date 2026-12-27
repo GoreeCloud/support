@@ -114,6 +114,9 @@ pub fn most_for(kind: Text, mime: Text) -> Int! {
 pub fn text_in(j: json.Json, name: Text) -> Text? = match j.get(name).otherwise(json.Json.Null) { Text(t) => Option.Some(t), _ => Option.None }
 // 0 if there is none.
 pub fn number_in(j: json.Json, name: Text) -> Int = match j.get(name).otherwise(json.Json.Null) { Number(n) => n, _ => 0 }
+// What somebody wrote in the form without sign-in, as a report like every other.
+pub fn plain(words: Text) -> Text = "\{\"schemaVersion\":3,\"kind\":\"help-request\",\"product\":null,\"fields\":\{\"description\":{quoted(words)}\},\"context\":\{\},\"device\":null,\"steps\":[],\"evidence\":[]\}"
+
 fn said(j: json.Json, name: Text) -> Text! = text_in(j, name).or_fail("`{name}` is missing")
 fn listed(j: json.Json, name: Text, most: Int) -> List[json.Json]! = match j.get(name).otherwise(json.Json.Null) {
     List(l) => { if l.len > most { fail "`{name}` is too long" }; l }
@@ -185,6 +188,10 @@ pub fn is_request(t: Text) -> Bool {
 }
 fn quoted(t: Text) -> Text = "\"" + t.split("\\").join("\\\\").split("\"").join("\\\"").split("\n").join("\\n").split("\t").join("\\t") + "\""
 
+test "a plain message is a right report" {
+    let r = try read(plain("I \"need\" help\n\\o/"))
+    expect r.kind == "help-request" and r.title == "I \"need\" help"
+}
 test "names and numbers" {
     expect is_name("opened-folder") and not is_name("Opened") and not is_name("-a") and not is_name("")
     expect is_request("3f2b8c1e-5a47-4d0e-9b6a-0c1d2e3f4a5b") and not is_request("3f2b8c1e-5a47-4d0e-9b6a-0c1d2e3f4a5B")
