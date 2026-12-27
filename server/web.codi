@@ -1,0 +1,195 @@
+// The addresses of Support, and which permission each one needs. Decides nothing about tickets: that is done in `store`.
+// SPDX-License-Identifier: AGPL-3.0-only
+use report
+use signin
+use store
+use std.http
+use std.json
+use std.postgres
+use std.tasks
+use std.time
+
+const READ = "support.tickets.read"
+const WRITE = "support.tickets.write"
+const SEND = "support.reports.create"
+const DESK_READ = "support.desk.read"
+const DESK_WRITE = "support.desk.write"
+const LARGEST = 10000000
+const FILES_AT_ONCE = 2
+
+pub struct Site { pub db: postgres.Database, pub identity: signin.Identity, pub at: store.Place, pub files: tasks.Shared[Int], pub proxy: Bool }
+
+fn told(status: Int, j: json.Json) -> http.Response = http.json(j).with_status(status).with_header("Cache-Control", "no-store").with_header("X-Content-Type-Options", "nosniff")
+fn no(status: Int, why: Text) -> http.Response = told(status, json.Json.Object([json.field("error", json.Json.Text(why))]))
+fn outcome(o: store.Outcome) -> http.Response = match o {
+    New(j) => told(201, j)
+    Fine(j) => told(200, j)
+    Missing(sums) => told(409, json.Json.Object([json.field("error", json.Json.Text("send these files first")), json.field("missing", json.texts(sums))]))
+    No(status, why) => no(status, why)
+}
+fn nothing() -> http.Response = no(404, "there is nothing here")
+
+// Whoever asks. Behind a program that passes requests on, the last address in its header is the one that it saw itself.
+fn from(s: Site, r: http.Request) -> Text {
+    if not s.proxy { return r.from }
+    let last = r.header("x-forwarded-for").otherwise("").split(",").last().otherwise("").trim()
+    return if last != "" and last.len <= 64 and report.is_clean(last, false) { last } else { r.from }
+}
+
+pub fn answer(s: Site, x: http.Call, trouble: fn(Text)) -> ! uses net.connect, clock, random {
+    let r = x.request
+    if r.path == "/health" and r.method == "GET" { return x.answer(http.plain("ok\n")) }
+    let p = r.path.split("/")
+    if p.len < 3 or p[1] != "v1" { return x.answer(nothing()) }
+    // First who, and only then what. So a stranger can't make the server read anything long.
+    let c = match try s.identity.who(r.header("authorization").otherwise("")) {
+        Known(c) => c
+        Unknown => return x.answer(no(401, "sign in first").with_header("WWW-Authenticate", "Bearer error=\"invalid_token\""))
+        Away(why) => {
+            trouble("sign-in: {why}")
+            return x.answer(later("Identity can't be asked right now"))
+        }
+    }
+    let a = act(s, x, c, p) catch why {
+        // A file that breaks off in the middle has to look like that.
+        if why == CUT { fail why }
+        if not tasks.wanted() { fail why }
+        trouble("{r.method} {if ["tickets", "reports", "files", "desk"].contains(p[2]) { p[2] } else { "-" }}: {why}")
+        Option.Some(later("try again later"))
+    }
+    match a { Some(r) => try x.answer(r), None => {} }
+}
+const CUT = "a file could not be sent to its end"
+fn later(why: Text) -> http.Response = no(503, why).with_header("Retry-After", "10")
+fn lacks(scope: Text) -> http.Response = no(403, "this app has no permission for this").with_header("WWW-Authenticate", "Bearer error=\"insufficient_scope\", scope=\"{scope}\"")
+
+// Nothing comes back if the answer is already on its way.
+fn act(s: Site, x: http.Call, c: signin.Caller, p: List[Text]) -> http.Response?! uses clock, random {
+    let get = x.request.method == "GET"
+    if get and (p.len == 6 and p[2] == "tickets" and p[4] == "files" or p.len == 7 and p[2] == "desk" and p[3] == "tickets" and p[5] == "files") {
+        let desk = p.len == 7
+        let need = if desk { DESK_READ } else { READ }
+        if not c.may(need) or c.product.is_some() { return Option.Some(lacks(need)) }
+        let me = try store.someone(s.db, s.at, c, from(s, x.request))
+        if desk and not me.helps() { return Option.Some(no(403, "you are not a helper here")) }
+        return match if desk { try store.desk_file(s.db, me, number(p[4]), number(p[6])) } else { try store.own_file(s.db, me, number(p[3]), number(p[5])) } {
+            Some(f) => {
+                // Never opened as a page of this server.
+                let head = http.reply(200, f.mime, "").with_header("Cache-Control", "no-store").with_header("X-Content-Type-Options", "nosniff").with_header("Content-Disposition", "attachment").with_header("Content-Security-Policy", "default-src 'none'; sandbox").with_header("Cross-Origin-Resource-Policy", "same-origin")
+                x.stream(head, Option.Some(f.size), fn(out) = f.each(s.db, s.at, fn(piece) = out.send(piece))) catch { fail CUT }
+                Option.None
+            }
+            None => Option.Some(nothing())
+        }
+    }
+    return Option.Some(try asked(s, x, c, p))
+}
+fn asked(s: Site, x: http.Call, c: signin.Caller, p: List[Text]) -> http.Response! uses clock, random {
+    let r = x.request
+    let get = r.method == "GET"
+    if not get and r.method != "PUT" and r.method != "DELETE" { return no(405, "this is not possible here") }
+    let desk = p[2] == "desk"
+    let sends = p[2] == "reports" or p[2] == "files"
+    let need = if desk { if get { DESK_READ } else { DESK_WRITE } } else if c.product.is_some() { SEND } else if get { READ } else { WRITE }
+    if not c.may(need) { return lacks(need) }
+    // A program without a person can send reports, and do nothing else.
+    if c.product.is_some() and not sends { return lacks(need) }
+    let me = try store.someone(s.db, s.at, c, from(s, r))
+    if desk { return if me.helps() { try desk_act(s, x, c, me, p, get) } else { no(403, "you are not a helper here") } }
+    let after = number(r.param("after").otherwise("0"))
+
+    if p.len == 4 and p[2] == "files" and r.method == "PUT" { return keep(s, x, me, p[3]) }
+    if p.len == 4 and p[2] == "reports" {
+        if not report.is_request(p[3]) { return no(400, "this is not a request number") }
+        if get { return outcome(try store.asked(s.db, s.at, me, p[3])) }
+        if r.method == "PUT" { return match try body(x, report.MOST_BYTES) { Some(b) => outcome(try store.submit(s.db, s.at, me, p[3], b)), None => no(413, "the report is too long") } }
+    }
+    if p[2] != "tickets" { return nothing() }
+    if p.len == 3 and get { return told(200, try store.own(s.db, me, after)) }
+    let n = if p.len > 3 { number(p[3]) } else { 0 }
+    if n < 1 { return nothing() }
+    if p.len == 4 and get { return outcome(try store.own_one(s.db, me, n)) }
+    if p.len == 5 and p[4] == "files" and r.method == "DELETE" { return outcome(try store.forget_evidence(s.db, me, n)) }
+    if p.len == 5 and p[4] == "state" and r.method == "PUT" { return match try wish(x) { Some(w) => outcome(try store.own_state(s.db, me, n, w.turn, w.state, w.reason)), None => no(400, "this is not understood") } }
+    if p.len == 6 and p[4] == "messages" and r.method == "PUT" { return written(x, p[5], fn(t) = store.say(s.db, me, n, p[5], t)) }
+    return nothing()
+}
+
+fn desk_act(s: Site, x: http.Call, c: signin.Caller, me: store.Me, p: List[Text], get: Bool) -> http.Response! uses clock {
+    let r = x.request
+    let put = r.method == "PUT"
+    let after = number(r.param("after").otherwise("0"))
+    let what = if p.len > 3 { p[3] } else { "" }
+    if p.len == 4 and get {
+        if what == "me" { return told(200, json.Json.Object([json.field("role", json.Json.Text(me.role))])) }
+        if what == "tickets" { return told(200, try store.queue(s.db, me, r.param("state"), after)) }
+        if what == "people" { return outcome(try store.people(s.db, me, after)) }
+        if what == "changes" { return outcome(try store.changes(s.db, me, after)) }
+    }
+    let n = if p.len > 4 { number(p[4]) } else { 0 }
+    if n < 1 { return nothing() }
+    if what == "people" and p.len == 5 and put {
+        let j = match try parsed(x) { Some(j) => j, None => return no(400, "this is not understood") }
+        var products: List[Text] = []
+        match j.get("products").otherwise(json.Json.List([])) { List(l) => { for e in l { match e { Text(t) => products.push(t), _ => return no(400, "this is not understood") } } }, _ => return no(400, "this is not understood") }
+        return outcome(try store.appoint(s.db, me, time.now().ns / time.SECOND - c.at, n, report.text_in(j, "role").otherwise(""), products))
+    }
+    if what != "tickets" { return nothing() }
+    if p.len == 5 and get { return outcome(try store.desk_one(s.db, me, n)) }
+    if p.len == 6 and p[5] == "state" and put { return match try wish(x) { Some(w) => outcome(try store.desk_state(s.db, me, n, w.turn, w.state, w.reason)), None => no(400, "this is not understood") } }
+    if p.len == 7 and p[5] == "messages" and put { return written(x, p[6], fn(t) = store.reply(s.db, me, n, p[6], t)) }
+    if p.len == 7 and p[5] == "notes" and put { return written(x, p[6], fn(t) = store.jot(s.db, me, n, p[6], t)) }
+    return nothing()
+}
+
+// 0 for whatever is not a plain number.
+fn number(t: Text) -> Int {
+    if t == "" or t.len > 15 { return 0 }
+    for at in 0..t.len { if t.byte(at) < 48 or t.byte(at) > 57 { return 0 } }
+    return t.parse_int() catch 0
+}
+fn body(x: http.Call, most: Int) -> Text?! uses clock {
+    match x.size { Some(n) => if n > most { return Option.None }, None => return Option.None }
+    return Option.Some(try x.body(most))
+}
+fn parsed(x: http.Call) -> json.Json?! uses clock {
+    let b = match try body(x, 65536) { Some(b) => b, None => return Option.None }
+    let j = json.parse(b) catch { return Option.None }
+    return Option.Some(j)
+}
+struct Wish { turn: Int, state: Text, reason: Text? }
+fn wish(x: http.Call) -> Wish?! uses clock {
+    let j = match try parsed(x) { Some(j) => j, None => return Option.None }
+    return Option.Some(Wish { turn: report.number_in(j, "turn"), state: report.text_in(j, "state").otherwise(""), reason: report.text_in(j, "reason") })
+}
+fn written(x: http.Call, request: Text, keep: fn(Text) -> store.Outcome!) -> http.Response! uses clock {
+    if not report.is_request(request) { return no(400, "this is not a request number") }
+    let j = match try parsed(x) { Some(j) => j, None => return no(400, "this is not understood") }
+    let t = report.words(j.get("text").otherwise(json.Json.Null), "text", 8000, true) catch why { return no(400, why) }
+    return outcome(try keep(t))
+}
+
+// Pictures are held in memory while they are looked at and locked, so only a few come in at once. Others wait for their turn, and
+// what they send waits with them: it is not read before.
+fn keep(s: Site, x: http.Call, me: store.Me, sum: Text) -> http.Response! uses clock, random {
+    if not report.is_sum(sum) { return no(400, "this is not a checksum") }
+    let mime = x.request.header("content-type").otherwise("")
+    let most = if mime == "text/plain" { 100000 } else { LARGEST }
+    if not try turn(s) { return later("too many files at once") }
+    let done = tasks.alone(fn() -> http.Response! = match try body(x, most) { Some(b) => outcome(try store.keep_file(s.db, s.at, me, sum, mime, b)), None => no(413, "this file is too big") }) catch why {
+        let left = try s.files.change(fn(n) = n - 1)
+        fail why
+    }
+    let left = try s.files.change(fn(n) = n - 1)
+    return done
+}
+fn turn(s: Site) -> Bool! uses clock {
+    for i in 0..150 {
+        if try s.files.get() < FILES_AT_ONCE {
+            if try s.files.change(fn(n) = n + 1) <= FILES_AT_ONCE { return true }
+            let back = try s.files.change(fn(n) = n - 1)
+        }
+        try tasks.sleep(100)
+    }
+    return false
+}

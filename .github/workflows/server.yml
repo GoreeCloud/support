@@ -1,0 +1,34 @@
+name: Server
+on:
+  pull_request:
+    paths: ["server/**", ".github/workflows/server.yml"]
+  push:
+    branches: [main]
+    paths: ["server/**", ".github/workflows/server.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: GoreeCloud/codi
+          ref: 0f03a911c69045cd4f27bd482b629e548ef9cbe9
+          path: build/codi
+          persist-credentials: false
+      - run: cargo build --release --locked --manifest-path build/codi/Cargo.toml
+      - name: PostgreSQL 16 and 18
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -yq postgresql-16 postgresql-18
+      - run: build/codi/target/release/codi test server/report.codi
+      - run: PROOF_POSTGRES=/usr/lib/postgresql/16/bin python3 server/test.py build/codi/target/release/codi
+      - run: PROOF_POSTGRES=/usr/lib/postgresql/18/bin python3 server/test.py build/codi/target/release/codi

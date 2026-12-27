@@ -1,6 +1,6 @@
 # Threat model
 
-What can go wrong with Support, what stops it, and the test that has to show it. **It is a plan. Nothing here is built, and no test here has been run,** except where the [proof](../proof/README.md) is named.
+What can go wrong with Support, what stops it, and the test that has to show it. **It is a plan.** The [server's test](../server/test.py) names the threats that it covers by their number, so far with a stand-in for Identity. The rest is not built.
 
 It covers the server, the kit inside apps, the pages for people, Support Desk, AI, MCP and connected services. Each installation is separate, so it applies to each one by itself.
 
@@ -76,7 +76,7 @@ It is off until an administrator turns it on.
 | --- | --- | --- | --- | --- |
 | 15 | A file attacks whoever opens it | At first only pictures (PNG, JPEG, WebP) and plain text are accepted. The server looks at the content, not at the name. Other kinds wait until a check for malware through Wardveil works. Files come from an address of their own, where nothing runs | Disguised programs, pages, SVG, archives and files that are two things at once | S1, S2 |
 | 16 | A small file becomes huge when it is opened | Limits for bytes, width, height and total for each person, checked before anything is unpacked | Pictures that claim enormous sizes | S1 |
-| 17 | A picture tells the place where it was taken | The kit draws a new picture and never sends the original. The server also drops everything that is not needed to show it | A photo with a place, a small preview and a comment. None of it arrives | S1, S2 |
+| 17 | A picture tells the place where it was taken | The kit draws a new picture and never sends the original. The server refuses a picture that holds anything else. It never changes one, because the receipt names its checksum | A photo with a place, a small preview and a comment. None of it arrives | S1, S2 |
 | 18 | A guessed or shared link opens a file | Every download asks who is there. Links have no secret in them and do not work for others | Open a link signed out, as another person and as a helper of another app | S1 |
 | 19 | A blurred name can be made readable again | What is hidden is painted over with one color in the file that is sent. The blur is only for the eye on the screen | Compare the bytes that arrive: the covered area has one color | S2 |
 
@@ -143,6 +143,6 @@ With every new border, kind of file, role, connected service or right for an AI.
 | Document control | Value |
 | --- | --- |
 | Status | Plan; nothing built |
-| Internal document revision | rev.1 |
+| Internal document revision | rev.2 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T04:36:59+00:00 |
+| Last edited | 2026-12-27T06:08:49+00:00 |

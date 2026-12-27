@@ -18,11 +18,11 @@
 - `main` is protected. Every change needs a pull request with the `docs` check passing.
 - `proof/` shows that Codi can carry the server. It is not the server. Take lessons from it, but add sign-in, access and audit from the first line of the real one.
 
-Verify: `python3 scripts/check_docs.py`. After a change in `proof/`: `python3 proof/test.py path/to/codi 10000`
+Verify: `python3 scripts/check_docs.py`. After a change in `server/`: `python3 server/test.py path/to/codi`. In `proof/`: `python3 proof/test.py path/to/codi 10000`
 
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.5 |
+| Internal document revision | rev.6 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T05:13:49+00:00 |
+| Last edited | 2026-12-27T06:08:49+00:00 |

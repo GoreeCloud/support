@@ -1,0 +1,141 @@
+// Who is asking? Follows the access-token profile of GoreeCloud Identity to the letter:
+// https://github.com/GoreeCloud/identity/blob/main/docs/SERVICE-ACCESS-TOKENS.md
+//
+// Every request carries an access token. It is checked here first, and then Identity is asked whether it is still good, because
+// everything in Support is personal. So a blocked account, a sign-out or a withdrawn app counts at once. If Identity can't be
+// asked, the answer is no. A token is never kept, and never written down.
+// SPDX-License-Identifier: AGPL-3.0-only
+use report
+use std.base64
+use std.http
+use std.json
+use std.random
+use std.signatures
+use std.tasks
+use std.time
+use std.tokens
+
+// The name of this service at Identity.
+pub const API = "support-api"
+const LONGEST = 300
+const SLACK = 5
+const KEEP = 300
+const AGAIN = 30
+
+pub struct Program { pub client: Text, pub product: Text }
+// `people` are the apps in which a person signs in. `programs` are services without a person, each for one product.
+pub struct Settings { pub issuer: Text, pub key: signatures.PrivateKey, pub trust: List[Text], pub people: List[Text], pub programs: List[Program] }
+// `product` is set for a program, and `at` is when a person proved who they are.
+pub struct Caller { pub subject: Text, pub client: Text, pub name: Text?, pub product: Text?, pub at: Int, scopes: List[Text] }
+pub fn Caller.may(c: Caller, scope: Text) -> Bool = c.scopes.contains(scope)
+// `Away`: it can't be known right now, and why.
+pub enum Answer { Known(Caller), Unknown, Away(Text) }
+
+struct Found { keys: tokens.Keys, asking: Text, at: Int }
+pub struct Identity { s: Settings, found: tasks.Shared[Option[Found]] }
+
+pub fn open[T](s: Settings, work: fn(Identity) -> T!) -> T! {
+    if not is_place(s.issuer) or s.issuer.ends_with("/") { fail "the address of Identity has to start with https://, and not end with /" }
+    if s.people.any(fn(c) = s.programs.any(fn(p) = p.client == c)) { fail "one client is never both for people and for a program" }
+    let nothing: Option[Found] = Option.None
+    return tasks.share(nothing, fn(found) = work(Identity { s: s, found: found }))
+}
+// Encrypted, or on this computer.
+fn is_place(t: Text) -> Bool = t.starts_with("https://") or t.starts_with("http://127.0.0.1:") or t.starts_with("http://localhost:")
+
+pub fn Identity.who(i: Identity, header: Text) -> Answer! uses net.connect, clock, random {
+    if not header.starts_with("Bearer ") { return Answer.Unknown }
+    let token = header.slice(7, header.len)
+    if token.len > 16384 or not is_token(token) { return Answer.Unknown }
+    var found = i.look(KEEP) catch why { return Answer.Away(why) }
+    // An unknown key may be a new one. Whoever sends nonsense can't make this ask more than once in a while.
+    if not i.reads(found, token) { found = i.look(AGAIN) catch why { return Answer.Away(why) } }
+    let c = i.offline(found, token) catch { return Answer.Unknown }
+    return i.online(found, token, c) catch why { return Answer.Away(why) }
+}
+fn is_token(t: Text) -> Bool {
+    for at in 0..t.len {
+        let b = t.byte(at)
+        if not (b >= 48 and b <= 57 or b >= 65 and b <= 90 or b >= 97 and b <= 122 or b == 45 or b == 46 or b == 95) { return false }
+    }
+    return true
+}
+fn seconds() -> Int uses clock = time.now().ns / time.SECOND
+
+// The addresses and keys of Identity, not older than `most` seconds.
+fn Identity.look(i: Identity, most: Int) -> Found! uses net.connect, clock {
+    let now = seconds()
+    match try i.found.get() { Some(f) => if now - f.at < most and now >= f.at { return f }, None => {} }
+    let about = json.parse(try i.fetch(http.ask("GET", i.s.issuer + "/.well-known/openid-configuration"))) catch { fail "Identity gave no list of its addresses" }
+    if report.text_in(about, "issuer") != Option.Some(i.s.issuer) { fail "Identity says that it is somebody else" }
+    let keys = report.text_in(about, "jwks_uri").otherwise("")
+    let asking = report.text_in(about, "introspection_endpoint").otherwise("")
+    if not keys.starts_with(i.s.issuer + "/") or not asking.starts_with(i.s.issuer + "/") { fail "Identity names an address that is not its own" }
+    let new = Found { keys: try tokens.read_keys(try i.fetch(http.ask("GET", keys))), asking: asking, at: now }
+    try i.found.set(Option.Some(new))
+    return new
+}
+fn Identity.fetch(i: Identity, question: http.Question) -> Text! uses net.connect, clock {
+    var q = question.with_header("Accept", "application/json")
+    for t in i.s.trust { q = q.trusting(t) }
+    q.limit = 5000
+    q.most = 1000000
+    let a = try q.send()
+    if a.status != 200 { fail "Identity answered {a.status}" }
+    return a.body
+}
+fn Identity.rules(i: Identity, f: Found) -> tokens.Rules {
+    var r = tokens.from(i.s.issuer, API, f.keys)
+    r.slack = SLACK
+    return r
+}
+fn Identity.reads(i: Identity, f: Found, token: Text) -> Bool uses clock {
+    let t = i.rules(f).check(token) catch { return false }
+    return true
+}
+
+// What the token itself says. The reason for a no goes nowhere, so that nobody can learn from it.
+fn Identity.offline(i: Identity, f: Found, token: Text) -> Caller! uses clock {
+    let t = try i.rules(f).check(token)
+    let head = try json.parse(try base64.decode_url(token.split(".")[0]))
+    if report.text_in(head, "typ") != Option.Some("at+jwt") or report.text_in(head, "alg") != Option.Some("RS256") { fail "not an access token" }
+    if try sole(t.claims) != API { fail "not only for this service" }
+    for bound in ["cnf", "act", "may_act"] { if t.claims.get(bound).is_some() { fail "bound to something that is not checked here" } }
+    let now = seconds()
+    let from = report.number_in(t.claims, "iat")
+    let until = report.number_in(t.claims, "exp")
+    if from < 1 or from > now + SLACK or until <= from or until - from > LONGEST { fail "good for too long" }
+    let client = try t.text("client_id").or_fail("no client")
+    if t.text("azp") != Option.Some(client) { fail "two clients" }
+    if t.subject == "" or t.subject.len > 255 or not report.is_clean(t.subject, false) { fail "nobody" }
+    let at = report.number_in(t.claims, "auth_time")
+    let person = i.s.people.contains(client)
+    let program = i.s.programs.find(fn(p) = p.client == client)
+    if not person and not program.is_some() { fail "an app that is not listed" }
+    // A person's token says when they signed in, and that of a program does not.
+    if person != (at > 0) or not person and t.claims.get("auth_time").is_some() or at > now + SLACK { fail "neither a person nor a program" }
+    return Caller { subject: t.subject, client: client, name: Option.None, product: program.map(fn(p) = p.product), at: at, scopes: t.text("scope").otherwise("").split(" ") }
+}
+fn sole(claims: json.Json) -> Text! = match claims.get("aud").otherwise(json.Json.Null) {
+    Text(t) => t
+    List(l) => { if l.len != 1 { fail "for several services" }; match l[0] { Text(t) => t, _ => fail "for nobody" } }
+    _ => fail "for nobody"
+}
+
+// Is it still good? Support proves who it is with its own key, and never with a password.
+fn Identity.online(i: Identity, f: Found, token: Text, c: Caller) -> Answer! uses net.connect, clock, random {
+    let now = seconds()
+    let me = json.Json.Text(API)
+    let claims = json.Json.Object([json.field("iss", me), json.field("sub", me), json.field("aud", json.Json.Text(i.s.issuer)), json.field("jti", json.Json.Text(base64.url(try random.bytes(16)))), json.field("iat", json.Json.Number(now)), json.field("exp", json.Json.Number(now + 60))])
+    let proof = try tokens.make(claims, i.s.key, try tokens.key_name(i.s.key.public()))
+    let form = "token={token}&token_type_hint=access_token&client_id={API}&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer&client_assertion={proof}"
+    let a = json.parse(try i.fetch(http.ask("POST", f.asking).with_body("application/x-www-form-urlencoded", form))) catch why { fail "Identity can't say whether a sign-in is still good: {why}" }
+    match a.get("active").otherwise(json.Json.Null) {
+        Bool(good) => if not good { return Answer.Unknown }
+        _ => fail "Identity did not say whether a sign-in is still good"
+    }
+    if report.text_in(a, "sub") != Option.Some(c.subject) or report.text_in(a, "client_id") != Option.Some(c.client) { fail "Identity answered about somebody else" }
+    var known = c
+    match report.text_in(a, "username") { Some(n) => if n != "" and n.len <= 200 and report.is_clean(n, false) { known.name = Option.Some(n) }, None => {} }
+    return Answer.Known(known)
+}

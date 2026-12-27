@@ -1,5 +1,10 @@
 # Changelogs
 
+## December 27, 2026 — the core of the server
+- Added the [server](../server/README.md) in Codi: sign-in by the rules of GoreeCloud Identity, reports with pictures and logs, receipts, tickets with messages and private notes, helpers for chosen products, and a record of changes that the server itself cannot rewrite.
+- More than 100 checks of what has to work and what has to be refused, with PostgreSQL 16 and 18. Identity is a stand-in there.
+- Changed in the plan: a picture that holds a place or a note is refused, and not cleaned. The receipt names the checksum of exactly what was sent.
+
 ## December 26, 2026 — one report format
 - Agreed on [version 3 of the report format](https://github.com/GoreeCloud/gc-ui/blob/main/docs/UNIVERSAL_SUPPORT.md#report-format-version-3) with GoreeCloud UI, in its [pull request 388](https://github.com/GoreeCloud/gc-ui/pull/388). The web, Android and Qt give the same bytes for the same report.
 - The server gets the same examples as its first test. The small [proof](../proof/README.md) still uses a simpler format of its own.
@@ -27,6 +32,6 @@ No version was ever released.
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.5 |
+| Internal document revision | rev.6 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T05:13:49+00:00 |
+| Last edited | 2026-12-27T06:08:49+00:00 |

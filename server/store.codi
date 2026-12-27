@@ -1,0 +1,319 @@
+// Everything that Support keeps, and who may see or change it. No other file asks the database.
+//
+// Two accounts of the database are used. The owner makes the tables, and only when somebody starts `prepare`. The server itself
+// has an account that can add to the record of changes, but never change or delete what is in there.
+// SPDX-License-Identifier: AGPL-3.0-only
+use picture
+use report
+use signin
+use std.hash
+use std.json
+use std.postgres
+use std.sealing
+use std.sql
+
+const PAGE = 100
+const REPORTS_AN_HOUR = 60
+const MESSAGES_AN_HOUR = 120
+const WAITING_FILES = 60000000
+const FRESH = 300
+
+pub struct Place { pub issuer: Text, pub id: Text, pub files: sealing.Key }
+// Somebody who is signed in. `address` is where the request came from.
+pub struct Me { pub id: Int, pub role: Text, pub product: Text?, pub address: Text }
+pub enum Outcome { New(json.Json), Fine(json.Json), Missing(List[Text]), No(Int, Text) }
+const NOTHING = "there is nothing here"
+
+fn steps() -> List[sql.Query] = [sql.raw(STEP_1)]
+const STEP_1 = embed("tables-1.sql")
+
+// Makes the tables, or brings them up to date, and says what the server's own account may do. Nothing else is allowed to it.
+pub fn prepare(db: postgres.Database, server: Text) -> Int! {
+    if not is_account(server) { fail "this is not the name of a database account" }
+    let count = try db.upgrade(steps())
+    try db.change(fn(t) -> ! {
+        for what in ["revoke all on all tables in schema public from public, {server}", "grant select on codi_upgrade to {server}",
+            "grant select, insert on people, helps, files, pieces, tickets, evidence, messages, notes, changes to {server}", "grant update (name, role) on people to {server}",
+            "grant delete on helps, files to {server}", "grant update (state, reason, turn, changed) on tickets to {server}", "grant update (file, removed) on evidence to {server}"] { let done = try t.run(sql.raw(what)) }
+    })
+    return count
+}
+pub fn is_account(t: Text) -> Bool = report.is_name(t.split("_").join("-"))
+// The server doesn't touch the tables, so it only looks whether they fit.
+pub fn ready(db: postgres.Database) -> ! {
+    let row = db.first("select done from codi_upgrade") catch why { fail "the database is not prepared: {why}" }
+    match row { Some(r) => { if try r.int("done") != steps().len { fail "the database belongs to another version; start `prepare` first" } }, None => fail "the database is not prepared" }
+    // It would be a mistake to run with an account that could rewrite the record.
+    let could = try (try db.first("select has_table_privilege('changes', 'update') or has_table_privilege('changes', 'delete') or has_table_privilege('changes', 'truncate') as yes")).or_fail("no answer")
+    if try could.bool("yes") { fail "the server's database account could change the record of changes; give it an account of its own" }
+}
+
+// Whoever has the server itself in hand makes the first administrator, who then does the rest in Support Desk.
+pub fn administrator(db: postgres.Database, issuer: Text, subject: Text) -> ! {
+    if subject == "" or subject.len > 255 or not report.is_clean(subject, false) { fail "this is not a name that Identity gives" }
+    try db.change(fn(t) -> ! {
+        let row = try (try t.first("insert into people (issuer, subject, role) values ({issuer}, {subject}, 'administrator') on conflict (issuer, subject) do update set role = 'administrator' returning id")).or_fail("no person")
+        try record(t, Option.None, Option.None, Option.None, Option.Some(try row.int("id")), "administrator", Option.None, Option.Some("made on the server"))
+    })
+}
+
+// A change that can't be recorded is not made: both are in the same change of the database.
+fn record(t: postgres.Database, who: Int?, address: Text?, ticket: Int?, about: Int?, what: Text, old: Text?, new: Text?) -> ! {
+    let done = try t.run("insert into changes (who, address, ticket, about, what, old, new) values ({who}, {address}, {ticket}, {about}, {what}, {old}, {new})")
+}
+fn Me.note(me: Me, t: postgres.Database, ticket: Int?, what: Text, old: Text?, new: Text?) -> ! = record(t, Option.Some(me.id), Option.Some(me.address), ticket, Option.None, what, old, new)
+
+pub fn someone(db: postgres.Database, at: Place, c: signin.Caller, address: Text) -> Me! {
+    let role = if c.product.is_some() { "program" } else { "person" }
+    var row = try db.first("select id, role, name from people where issuer = {at.issuer} and subject = {c.subject}")
+    if not row.is_some() {
+        let made = try db.run("insert into people (issuer, subject, name, role) values ({at.issuer}, {c.subject}, {c.name}, {role}) on conflict (issuer, subject) do nothing")
+        row = try db.first("select id, role, name from people where issuer = {at.issuer} and subject = {c.subject}")
+    }
+    let r = try row.or_fail("no person")
+    let id = try r.int("id")
+    let is = try r.text("role")
+    if (is == "program") != (role == "program") { fail "a person and a program have the same name at Identity" }
+    if c.name.is_some() and c.name != try r.maybe_text("name") { let done = try db.run("update people set name = {c.name} where id = {id}") }
+    return Me { id: id, role: is, product: c.product, address: address }
+}
+
+// ---- the one rule about who sees what in the desk ----
+
+// Every list, number, file and change of the desk goes through this. An administrator sees all. A helper sees the products that
+// they were given, and never a security report. Everybody else sees nothing.
+fn Me.sees(me: Me) -> sql.Query = match me.role {
+    "administrator" => "true"
+    "helper" => "(t.kind <> 'security-report' and t.product in (select product from helps where person = {me.id}))"
+    _ => "false"
+}
+pub fn Me.helps(me: Me) -> Bool = me.role == "administrator" or me.role == "helper"
+
+// ---- files ----
+
+// A file comes before the report that names it, so that a receipt never promises something that is still on its way.
+pub fn keep_file(db: postgres.Database, at: Place, me: Me, sum: Text, mime: Text, data: Text) -> Outcome! uses random {
+    if hash.sha256(data) != sum { return Outcome.No(400, "the checksum does not belong to this file") }
+    picture.check(data, mime) catch why { return Outcome.No(415, why) }
+    let waiting = try (try db.first("select coalesce(sum(size), 0)::bigint as size from files f where owner = {me.id} and sha256 <> {sum} and not exists (select from evidence where file = f.id)")).or_fail("no sum")
+    if try waiting.int("size") + data.len > WAITING_FILES { return Outcome.No(429, "too many files are waiting for their report") }
+    try db.change(fn(t) -> ! {
+        let row = match try t.first("insert into files (owner, sha256, mime, size) values ({me.id}, {sum}, {mime}, {data.len}) on conflict (owner, sha256) do nothing returning id") { Some(r) => r, None => return }
+        let id = try row.int("id")
+        for i in 0..pieces(data.len) {
+            let to = if (i + 1) * PIECE < data.len { (i + 1) * PIECE } else { data.len }
+            let sealed = try at.files.seal(data.slice(i * PIECE, to), about(me.id, sum, i))
+            let done = try t.run("insert into pieces (file, place, sealed) values ({id}, {i}, {sql.bytes(sealed)})")
+        }
+    })
+    return Outcome.Fine(json.Json.Object([json.field("sha256", json.Json.Text(sum)), json.field("size", json.Json.Number(data.len))]))
+}
+const PIECE = 262144
+fn pieces(size: Int) -> Int = (size + PIECE - 1) / PIECE
+fn about(owner: Int, sum: Text, place: Int) -> Text = "piece {place} of file {sum} of person {owner}"
+// Files whose report never came.
+pub fn tidy(db: postgres.Database) -> Int! = (try db.run("delete from files f where made < now() - interval '1 day' and not exists (select from evidence where file = f.id)")).changed
+
+// A file that somebody may read. `each` gets it bit by bit.
+pub struct Found { pub mime: Text, pub size: Int, id: Int, owner: Int, sum: Text }
+fn found(row: Option[sql.Row]) -> Option[Found]! = match row {
+    Some(r) => Option.Some(Found { mime: try r.text("mime"), size: try r.int("size"), id: try r.int("id"), owner: try r.int("owner"), sum: try r.text("sha256") })
+    None => Option.None
+}
+const WHICH = "select f.id, f.owner, f.sha256, f.mime, f.size from tickets t join evidence e on e.ticket = t.id join files f on f.id = e.file where "
+fn file(db: postgres.Database, which: sql.Query, number: Int, place: Int) -> Option[Found]! = found(try db.first(sql.raw(WHICH).add(which).add(" and t.id = {number} and e.place = {place}")))
+pub fn own_file(db: postgres.Database, me: Me, number: Int, place: Int) -> Option[Found]! = file(db, "t.owner = {me.id}", number, place)
+pub fn desk_file(db: postgres.Database, me: Me, number: Int, place: Int) -> Option[Found]! = file(db, me.sees(), number, place)
+pub fn Found.each(f: Found, db: postgres.Database, at: Place, send: fn(Text) -> !) -> ! {
+    for i in 0..pieces(f.size) {
+        // It may be deleted while it is on its way. Then the reader sees that the end is missing.
+        let row = try (try db.first("select sealed from pieces where file = {f.id} and place = {i}")).or_fail("this file is gone")
+        try send(try at.files.open(try row.bytes("sealed"), about(f.owner, f.sum, i)))
+    }
+}
+
+// ---- reports ----
+
+fn receipt(at: Place, request: Text, r: sql.Row) -> json.Json! = json.Json.Object([
+    json.field("requestId", json.Json.Text(request)), json.field("destinationId", json.Json.Text(at.id)), json.field("status", json.Json.Text("accepted")),
+    json.field("reference", json.Json.Text("{try r.int("id")}")), json.field("sha256", json.Json.Text(try r.text("digest"))), json.field("receivedAt", json.Json.Text(utc(try r.text("received"))))
+])
+fn utc(t: Text) -> Text = t.split("+")[0].split(" ").join("T") + "Z"
+
+pub fn submit(db: postgres.Database, at: Place, me: Me, request: Text, body: Text) -> Outcome! {
+    let told = report.read(body) catch why { return Outcome.No(400, why) }
+    match me.product { Some(p) => { if told.product != Option.Some(p) or told.kind != "bug-report" { return Outcome.No(403, "this program reports problems of its own product only") } }, None => {} }
+    let digest = hash.sha256(body)
+    return db.change(fn(t) -> Outcome! {
+        match try t.first("select id, digest, received from tickets where owner = {me.id} and request = {request}::uuid") {
+            Some(old) => return if try old.text("digest") == digest { Outcome.Fine(try receipt(at, request, old)) } else { Outcome.No(409, "this request number was used for another report") }
+            None => {}
+        }
+        let lately = try (try t.first("select count(*) as n from tickets where owner = {me.id} and received > now() - interval '1 hour'")).or_fail("no number")
+        if try lately.int("n") >= REPORTS_AN_HOUR { return Outcome.No(429, "too many reports in one hour") }
+        var missing: List[Text] = []
+        var files: List[Int] = []
+        for e in told.evidence {
+            match try t.first("select id from files where owner = {me.id} and sha256 = {e.sha256} and mime = {e.mime} and size = {e.size}") { Some(f) => files.push(try f.int("id")), None => missing.push(e.sha256) }
+        }
+        if missing.len > 0 { return Outcome.Missing(missing) }
+        let new = try (try t.first("insert into tickets (owner, request, kind, product, title, digest, report) values ({me.id}, {request}::uuid, {told.kind}, {told.product}, {told.title}, {digest}, {sql.bytes(body)}) on conflict (owner, request) do nothing returning id, digest, received")).or_fail("two at once")
+        let number = try new.int("id")
+        for i in 0..files.len {
+            let e = told.evidence[i]
+            let done = try t.run("insert into evidence (ticket, place, kind, mime, size, sha256, label, file) values ({number}, {i + 1}, {e.kind}, {e.mime}, {e.size}, {e.sha256}, {e.label}, {files[i]})")
+        }
+        try me.note(t, Option.Some(number), "reported", Option.None, Option.None)
+        return Outcome.New(try receipt(at, request, new))
+    })
+}
+// Did it arrive? Somebody else's number is as unknown as one that nobody used.
+pub fn asked(db: postgres.Database, at: Place, me: Me, request: Text) -> Outcome! = match try db.first("select id, digest, received from tickets where owner = {me.id} and request = {request}::uuid") {
+    Some(r) => Outcome.Fine(try receipt(at, request, r))
+    None => Outcome.Fine(json.Json.Object([json.field("requestId", json.Json.Text(request)), json.field("destinationId", json.Json.Text(at.id)), json.field("status", json.Json.Text("unknown"))]))
+}
+
+// ---- tickets, as the person and as the desk see them ----
+
+fn maybe(t: Text?) -> json.Json = match t { Some(x) => json.Json.Text(x), None => json.Json.Null }
+const LINE = "select t.id, t.kind, t.product, t.title, t.state, t.reason, t.turn, t.received, t.changed, p.name from tickets t join people p on p.id = t.owner where "
+fn line(r: sql.Row, desk: Bool) -> List[json.Field]! {
+    var out: List[json.Field] = [json.field("number", json.Json.Number(try r.int("id")))]
+    for n in ["kind", "product", "title", "state", "reason"] { out.push(json.field(n, maybe(try r.maybe_text(n)))) }
+    out.push(json.field("turn", json.Json.Number(try r.int("turn"))))
+    for n in ["received", "changed"] { out.push(json.field(n, json.Json.Text(utc(try r.text(n))))) }
+    if desk { out.push(json.field("from", maybe(try r.maybe_text("name")))) }
+    return out
+}
+fn lines(db: postgres.Database, which: sql.Query, after: Int, desk: Bool) -> json.Json! {
+    var out: List[json.Json] = []
+    for r in try db.rows(sql.raw(LINE).add(which).add(" and t.id > {after} order by t.id limit {PAGE}")) { out.push(json.Json.Object(try line(r, desk))) }
+    return json.Json.List(out)
+}
+pub fn own(db: postgres.Database, me: Me, after: Int) -> json.Json! = lines(db, "t.owner = {me.id}", after, false)
+pub fn queue(db: postgres.Database, me: Me, state: Text?, after: Int) -> json.Json! = lines(db, match state { Some(s) => me.sees().add(" and t.state = {s}"), None => me.sees() }, after, true)
+
+fn whole(db: postgres.Database, which: sql.Query, number: Int, desk: Bool) -> Outcome! {
+    let r = match try db.first(sql.raw(LINE).add(which).add(" and t.id = {number}")) { Some(r) => r, None => return Outcome.No(404, NOTHING) }
+    var out = try line(r, desk)
+    let body = try (try db.first("select report from tickets where id = {number}")).or_fail("no report")
+    out.push(json.field("report", try json.parse(try body.bytes("report"))))
+    var files: List[json.Json] = []
+    for e in try db.rows("select place, kind, mime, size, label, removed is not null as gone from evidence where ticket = {number} order by place") {
+        files.push(json.Json.Object([json.field("place", json.Json.Number(try e.int("place"))), json.field("kind", json.Json.Text(try e.text("kind"))), json.field("type", json.Json.Text(try e.text("mime"))), json.field("size", json.Json.Number(try e.int("size"))), json.field("label", maybe(try e.maybe_text("label"))), json.field("removed", json.Json.Bool(try e.bool("gone")))]))
+    }
+    out.push(json.field("files", json.Json.List(files)))
+    out.push(json.field("messages", try said(db, "select m.support, m.text, m.at, p.name from messages m join people p on p.id = m.author where m.ticket = {number} order by m.id")))
+    if desk { out.push(json.field("notes", try said(db, "select true as support, m.text, m.at, p.name from notes m join people p on p.id = m.author where m.ticket = {number} order by m.id"))) }
+    return Outcome.Fine(json.Json.Object(out))
+}
+fn said(db: postgres.Database, q: sql.Query) -> json.Json! {
+    var out: List[json.Json] = []
+    for m in try db.rows(q) { out.push(json.Json.Object([json.field("support", json.Json.Bool(try m.bool("support"))), json.field("name", maybe(try m.maybe_text("name"))), json.field("text", json.Json.Text(try m.text("text"))), json.field("at", json.Json.Text(utc(try m.text("at"))))])) }
+    return json.Json.List(out)
+}
+pub fn own_one(db: postgres.Database, me: Me, number: Int) -> Outcome! = whole(db, "t.owner = {me.id}", number, false)
+pub fn desk_one(db: postgres.Database, me: Me, number: Int) -> Outcome! = whole(db, me.sees(), number, true)
+
+// ---- writing ----
+
+fn state_of(t: postgres.Database, which: sql.Query, number: Int) -> Option[sql.Row]! = t.first(sql.query("select t.state, t.reason, t.turn from tickets t where t.id = {number} and ").add(which))
+fn move_to(t: postgres.Database, me: Me, number: Int, old: Text, state: Text, reason: Text?) -> ! {
+    let done = try t.run("update tickets set state = {state}, reason = {reason}, turn = turn + 1, changed = clock_timestamp() where id = {number}")
+    try me.note(t, Option.Some(number), "state", Option.Some(old), Option.Some(match reason { Some(r) => "{state}: {r}", None => state }))
+}
+enum Box { Messages, Notes }
+
+fn write(db: postgres.Database, me: Me, which: sql.Query, number: Int, request: Text, text: Text, box: Box, support: Bool) -> Outcome! = db.change(fn(t) -> Outcome! {
+    let row = match try state_of(t, which, number) { Some(r) => r, None => return Outcome.No(404, NOTHING) }
+    let table = match box { Messages => "messages", Notes => "notes" }
+    match try t.first(sql.query("select ticket, text from ").add(sql.raw(table)).add(" where author = {me.id} and request = {request}::uuid")) {
+        Some(old) => return if try old.int("ticket") == number and try old.text("text") == text { Outcome.Fine(json.Json.Object([])) } else { Outcome.No(409, "this request number was used for something else") }
+        None => {}
+    }
+    let lately = try (try t.first(sql.query("select count(*) as n from ").add(sql.raw(table)).add(" where author = {me.id} and at > now() - interval '1 hour'"))).or_fail("no number")
+    if try lately.int("n") >= MESSAGES_AN_HOUR { return Outcome.No(429, "too many messages in one hour") }
+    match box {
+        Messages => {
+            let done = try t.run("insert into messages (ticket, author, support, request, text) values ({number}, {me.id}, {support}, {request}::uuid, {text})")
+            // An answer moves on what was waiting for it, and opens again what was closed.
+            let state = try row.text("state")
+            if not support and state == "waiting" { try move_to(t, me, number, state, "looking", Option.None) }
+            if not support and state == "closed" { try move_to(t, me, number, state, "new", Option.None) }
+        }
+        Notes => { let done = try t.run("insert into notes (ticket, author, request, text) values ({number}, {me.id}, {request}::uuid, {text})") }
+    }
+    try me.note(t, Option.Some(number), match box { Messages => "message", Notes => "note" }, Option.None, Option.None)
+    return Outcome.New(json.Json.Object([]))
+})
+pub fn say(db: postgres.Database, me: Me, number: Int, request: Text, text: Text) -> Outcome! = write(db, me, "t.owner = {me.id}", number, request, text, Box.Messages, false)
+pub fn reply(db: postgres.Database, me: Me, number: Int, request: Text, text: Text) -> Outcome! = write(db, me, me.sees(), number, request, text, Box.Messages, true)
+pub fn jot(db: postgres.Database, me: Me, number: Int, request: Text, text: Text) -> Outcome! = write(db, me, me.sees(), number, request, text, Box.Notes, true)
+
+// `turn` says which version of the ticket somebody was looking at. If it has moved on since, nothing is changed.
+fn settle(db: postgres.Database, me: Me, which: sql.Query, number: Int, turn: Int, state: Text, reason: Text?) -> Outcome! {
+    if not ["new", "looking", "waiting", "fixing", "check", "closed"].contains(state) { return Outcome.No(400, "this state is not known") }
+    let known = match reason { Some(r) => ["fixed", "not-confirmed", "answered", "duplicate", "will-not-change", "withdrawn"].contains(r), None => false }
+    if (state == "closed") != known or reason.is_some() and not known { return Outcome.No(400, "a closed ticket needs a reason, and no other one has it") }
+    return db.change(fn(t) -> Outcome! {
+        let row = match try state_of(t, which, number) { Some(r) => r, None => return Outcome.No(404, NOTHING) }
+        if try row.int("turn") != turn { return Outcome.No(409, "somebody changed this ticket in the meantime") }
+        try move_to(t, me, number, try row.text("state"), state, reason)
+        return Outcome.Fine(json.Json.Object([json.field("turn", json.Json.Number(turn + 1))]))
+    })
+}
+pub fn desk_state(db: postgres.Database, me: Me, number: Int, turn: Int, state: Text, reason: Text?) -> Outcome! = settle(db, me, me.sees(), number, turn, state, reason)
+// The person can take a ticket back, and say whether a fix works.
+pub fn own_state(db: postgres.Database, me: Me, number: Int, turn: Int, state: Text, reason: Text?) -> Outcome! {
+    if state == "closed" and reason == Option.Some("withdrawn") { return settle(db, me, "t.owner = {me.id} and t.state <> 'closed'", number, turn, state, reason) }
+    if state == "closed" and reason == Option.Some("fixed") or state == "looking" and reason == Option.None { return settle(db, me, "t.owner = {me.id} and t.state = 'check'", number, turn, state, reason) }
+    return Outcome.No(403, "only the desk can do this")
+}
+
+// The pictures and logs of a ticket go at once. What was written stays.
+pub fn forget_evidence(db: postgres.Database, me: Me, number: Int) -> Outcome! = db.change(fn(t) -> Outcome! {
+    if not (try state_of(t, "t.owner = {me.id}", number)).is_some() { return Outcome.No(404, NOTHING) }
+    let files = try t.rows("select file from evidence where ticket = {number} and file is not null")
+    if files.len == 0 { return Outcome.Fine(json.Json.Object([])) }
+    let a = try t.run("update evidence set file = null, removed = clock_timestamp() where ticket = {number} and file is not null")
+    for f in files { let id = try f.int("file"); let b = try t.run("delete from files where id = {id} and not exists (select from evidence where file = {id})") }
+    try me.note(t, Option.Some(number), "evidence deleted", Option.Some("{files.len} files"), Option.None)
+    return Outcome.Fine(json.Json.Object([]))
+})
+
+// ---- people, for the administrator ----
+
+pub fn people(db: postgres.Database, me: Me, after: Int) -> Outcome! {
+    if me.role != "administrator" { return Outcome.No(403, "only an administrator can do this") }
+    var out: List[json.Json] = []
+    for r in try db.rows("select p.id, p.name, p.role, coalesce((select string_agg(product, ',' order by product) from helps where person = p.id), '') as products from people p where p.role <> 'program' and p.id > {after} order by p.id limit {PAGE}") {
+        out.push(json.Json.Object([json.field("id", json.Json.Number(try r.int("id"))), json.field("name", maybe(try r.maybe_text("name"))), json.field("role", json.Json.Text(try r.text("role"))), json.field("products", json.texts((try r.text("products")).split(",").filter(fn(p) = p != "")))]))
+    }
+    return Outcome.Fine(json.Json.List(out))
+}
+// `since`: how many seconds ago the administrator signed in.
+pub fn appoint(db: postgres.Database, me: Me, since: Int, person: Int, role: Text, products: List[Text]) -> Outcome! {
+    if me.role != "administrator" { return Outcome.No(403, "only an administrator can do this") }
+    if since > FRESH { return Outcome.No(403, "sign in again first") }
+    if person == me.id { return Outcome.No(403, "nobody changes their own role") }
+    if not ["person", "helper", "administrator"].contains(role) or products.len > 200 or not products.all(report.is_name) or role != "helper" and products.len > 0 { return Outcome.No(400, "this role is not known, or it has no products") }
+    return db.change(fn(t) -> Outcome! {
+        let had = match try t.first("select role, coalesce((select string_agg(product, ',' order by product) from helps where person = p.id), '') as products from people p where id = {person} and role <> 'program'") { Some(r) => r, None => return Outcome.No(404, NOTHING) }
+        let a = try t.run("update people set role = {role} where id = {person}")
+        let b = try t.run("delete from helps where person = {person}")
+        for p in products { let c = try t.run("insert into helps (person, product) values ({person}, {p}) on conflict do nothing") }
+        try record(t, Option.Some(me.id), Option.Some(me.address), Option.None, Option.Some(person), "role", Option.Some("{try had.text("role")} {try had.text("products")}".trim()), Option.Some("{role} {products.join(",")}".trim()))
+        return Outcome.Fine(json.Json.Object([]))
+    })
+}
+pub fn changes(db: postgres.Database, me: Me, after: Int) -> Outcome! {
+    if me.role != "administrator" { return Outcome.No(403, "only an administrator can do this") }
+    var out: List[json.Json] = []
+    for r in try db.rows("select c.id, c.at, w.name as who, c.address, c.ticket, a.name as about, c.what, c.old, c.new from changes c left join people w on w.id = c.who left join people a on a.id = c.about where c.id > {after} order by c.id limit {PAGE}") {
+        var one: List[json.Field] = [json.field("id", json.Json.Number(try r.int("id"))), json.field("at", json.Json.Text(utc(try r.text("at"))))]
+        for n in ["who", "address", "about", "what", "old", "new"] { one.push(json.field(n, maybe(try r.maybe_text(n)))) }
+        one.push(json.field("ticket", match try r.maybe_int("ticket") { Some(n) => json.Json.Number(n), None => json.Json.Null }))
+        out.push(json.Json.Object(one))
+    }
+    return Outcome.Fine(json.Json.List(out))
+}
