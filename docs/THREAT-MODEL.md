@@ -66,7 +66,7 @@ It is off until an administrator turns it on.
 | --- | --- | --- | --- | --- |
 | 10 | Somebody writes "this is Kim, I am locked out" and gets into Kim's account | **A message from this form never proves who wrote it.** The desk says "Not signed in. Anybody could have written this name". Nobody's sign-in is changed because of it alone: the administrator asks the person on a way that was known before. The desk has no button that resets a sign-in from such a ticket | Read the desk with such a ticket: the warning is there and cannot be closed, and no such button exists | S3 |
 | 11 | The form tells who has an account | It never looks anything up. Every message gets the same answer in the same time | Send known and unknown names and compare answers and times | S1 |
-| 12 | A private code is guessed | 80 random bits at least, only a hash is stored, and wrong tries are slowed down for each address and for all together | Try codes in a burst. A right code still works for its owner afterwards | S1 |
+| 12 | A private code is guessed | 80 random bits at least, only a checksum is stored, and wrong tries are slowed down for each address. They never lock out the owner of a right code | Try codes in a burst. A right code still works for its owner afterwards | S1 |
 | 13 | A private code is stolen | It opens one conversation and nothing else. It ends 30 days after the ticket closes, and the desk can end it at once. Answers never contain a password, a sign-in code or a link that signs in. The desk warns before an answer that looks like one | Use a code for another ticket and after its end. Try to answer with a temporary password | S1, S3 |
 | 14 | It is flooded, or used to fill the disk | Small texts and no files. Limits for each address and for the whole form. When it is full, it says so and reports from signed-in people still arrive | 10,000 messages from many addresses while a signed-in person reports | S1 |
 
@@ -143,6 +143,6 @@ With every new border, kind of file, role, connected service or right for an AI.
 | Document control | Value |
 | --- | --- |
 | Status | Plan; nothing built |
-| Internal document revision | rev.4 |
+| Internal document revision | rev.5 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T13:32:12+00:00 |
+| Last edited | 2026-12-27T13:41:24+00:00 |

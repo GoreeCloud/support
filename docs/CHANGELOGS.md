@@ -1,5 +1,9 @@
 # Changelogs
 
+## December 27, 2026 — the form without sign-in
+- People who can't sign in can write to the person who runs the server, and read the answer with a private code. It is off until somebody turns it on, tells nothing about accounts and takes no files.
+- The desk is told that nobody knows who wrote such a message.
+
 ## December 27, 2026 — tested with the real Identity
 - The server passed with GoreeCloud Identity's own engine in throwaway realms: people, helpers, services, sign-out, blocked accounts and unknown keys. It needed no change. The test is part of [Identity's own check](https://github.com/GoreeCloud/identity/blob/main/tools/support_fixture.py) from now on.
 
@@ -39,6 +43,6 @@ No version was ever released.
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.8 |
+| Internal document revision | rev.9 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T13:32:12+00:00 |
+| Last edited | 2026-12-27T13:41:24+00:00 |

@@ -3,6 +3,7 @@
 use report
 use signin
 use store
+use std.guesses
 use std.http
 use std.json
 use std.postgres
@@ -17,7 +18,7 @@ const DESK_WRITE = "support.desk.write"
 const LARGEST = 10000000
 const FILES_AT_ONCE = 2
 
-pub struct Site { pub db: postgres.Database, pub identity: signin.Identity, pub at: store.Place, pub files: tasks.Shared[Int], pub proxy: Bool }
+pub struct Site { pub db: postgres.Database, pub identity: signin.Identity, pub at: store.Place, pub files: tasks.Shared[Int], pub proxy: Bool, pub outside: Bool, pub guard: guesses.Guard }
 
 fn told(status: Int, j: json.Json) -> http.Response = http.json(j).with_status(status).with_header("Cache-Control", "no-store").with_header("X-Content-Type-Options", "nosniff")
 fn no(status: Int, why: Text) -> http.Response = told(status, json.Json.Object([json.field("error", json.Json.Text(why))]))
@@ -41,6 +42,15 @@ pub fn answer(s: Site, x: http.Call, trouble: fn(Text)) -> ! uses net.connect, c
     if r.path == "/health" and r.method == "GET" { return x.answer(http.plain("ok\n")) }
     let p = r.path.split("/")
     if p.len < 3 or p[1] != "v1" { return x.answer(nothing()) }
+    if p[2] == "outside" {
+        if not s.outside { return x.answer(nothing()) }
+        let a = outside_act(s, x, p) catch why {
+            if not tasks.wanted() { fail why }
+            trouble("{r.method} outside: {why}")
+            later("try again later")
+        }
+        return x.answer(a)
+    }
     // First who, and only then what. So a stranger can't make the server read anything long.
     let c = match try s.identity.who(r.header("authorization").otherwise("")) {
         Known(c) => c
@@ -115,6 +125,36 @@ fn asked(s: Site, x: http.Call, c: signin.Caller, p: List[Text]) -> http.Respons
     return nothing()
 }
 
+// For people who can't sign in. A code opens one conversation and nothing else.
+fn outside_act(s: Site, x: http.Call, p: List[Text]) -> http.Response! uses clock, random {
+    let r = x.request
+    let put = r.method == "PUT"
+    let here = from(s, r)
+    if p.len == 5 and p[3] == "messages" and put {
+        if not report.is_request(p[4]) { return no(400, "this is not a request number") }
+        let j = match try parsed(x) { Some(j) => j, None => return no(400, "this is not understood") }
+        let t = report.words(j.get("text").otherwise(json.Json.Null), "text", 2000, true) catch why { return no(400, why) }
+        var name: Text? = Option.None
+        let written = j.get("name").otherwise(json.Json.Null)
+        if written != json.Json.Null { name = Option.Some(report.words(written, "name", 80, false) catch why { return no(400, why) }) }
+        return outcome(try store.outside(s.db, here, p[4], name, t))
+    }
+    if p.len < 4 or p[3] != "answer" { return nothing() }
+    let sum = store.code_sum(r.header("x-support-code").otherwise(""))
+    // Each code counts by itself, so wrong ones from somebody else never lock out the owner of a right one.
+    match try s.guard.check(here, sum, fn() = try store.opens(s.db, sum) > 0) {
+        Right => {}
+        Wrong => return no(404, "no conversation has this code")
+        Wait(n) => return no(429, "too many wrong codes; try again later").with_header("Retry-After", "{n}")
+    }
+    let n = try store.opens(s.db, sum)
+    if n < 1 { return no(404, "no conversation has this code") }
+    if p.len == 4 and r.method == "GET" { return outcome(try store.outside_one(s.db, n)) }
+    if p.len == 5 and p[4] == "done" and put { return match try wish(x) { Some(w) => outcome(try store.outside_done(s.db, here, n, w.turn)), None => no(400, "this is not understood") } }
+    if p.len == 6 and p[4] == "messages" and put { return written(x, p[5], fn(t) = store.outside_say(s.db, here, n, p[5], t)) }
+    return nothing()
+}
+
 fn desk_act(s: Site, x: http.Call, c: signin.Caller, me: store.Me, p: List[Text], get: Bool) -> http.Response! uses clock {
     let r = x.request
     let put = r.method == "PUT"
@@ -137,6 +177,7 @@ fn desk_act(s: Site, x: http.Call, c: signin.Caller, me: store.Me, p: List[Text]
     if what != "tickets" { return nothing() }
     if p.len == 5 and get { return outcome(try store.desk_one(s.db, me, n)) }
     if p.len == 6 and p[5] == "state" and put { return match try wish(x) { Some(w) => outcome(try store.desk_state(s.db, me, n, w.turn, w.state, w.reason)), None => no(400, "this is not understood") } }
+    if p.len == 6 and p[5] == "code" and r.method == "DELETE" { return outcome(try store.end_code(s.db, me, n)) }
     if p.len == 7 and p[5] == "messages" and put { return written(x, p[6], fn(t) = store.reply(s.db, me, n, p[6], t)) }
     if p.len == 7 and p[5] == "notes" and put { return written(x, p[6], fn(t) = store.jot(s.db, me, n, p[6], t)) }
     return nothing()

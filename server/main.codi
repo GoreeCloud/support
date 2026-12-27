@@ -9,6 +9,7 @@ use signin
 use store
 use web
 use std.files
+use std.guesses
 use std.http
 use std.json
 use std.net
@@ -66,9 +67,9 @@ fn serve(s: json.Json, i: json.Json, issuer: Text, to: postgres.Server) -> ! use
     how.names = try names(s, "names")
     try postgres.open(to, fn(db) -> ! {
         try store.ready(db)
-        try signin.open(who, fn(identity) = tasks.share(0, fn(uploads) = net.listen(how.place, fn(l) -> ! {
+        try guesses.in_memory(guesses.rules(), fn(guard) = signin.open(who, fn(identity) = tasks.share(0, fn(uploads) = net.listen(how.place, fn(l) -> ! {
             print("port {l.port}")
-            let site = web.Site { db: db, identity: identity, at: at, files: uploads, proxy: s.get("proxy") == Option.Some(json.Json.Bool(true)) }
+            let site = web.Site { db: db, identity: identity, at: at, files: uploads, proxy: s.get("proxy") == Option.Some(json.Json.Bool(true)), outside: s.get("outside") == Option.Some(json.Json.Bool(true)), guard: guard }
             let both = try tasks.both(fn() -> Bool! {
                 try http.serve_calls_at(l, how, fn(x) = web.answer(site, x, trouble), trouble)
                 return true
@@ -79,7 +80,7 @@ fn serve(s: json.Json, i: json.Json, issuer: Text, to: postgres.Server) -> ! use
                     }
                     return true
             })
-        })))
+        }))))
     })
 }
 fn trouble(why: Text) uses io { print_error("trouble: {why}") }
