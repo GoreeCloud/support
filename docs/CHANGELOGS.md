@@ -5,7 +5,7 @@
 - [Backup and restore](BACKUP.md) are described and tested. What people deleted after a backup can be deleted again in the restored server. A wrong key for files is noticed at the start.
 - A new server listens on its own computer only, until somebody has used the one-time setup code that it prints.
 - In a test, the power of a played disk was cut 100 times while people sent reports. Every receipt was true.
-- Found while measuring on a real server: reports from different people could get in each other's way in the database, and one of about 11,000 was told to try again. Now each person's reports take turns, and nobody waits for a stranger.
+- Found while measuring on a real server: reports from different people could get in each other's way in the database, and one of about 30,000 was told to try again, very likely because of that. Now each person's reports take turns, and nobody waits for a stranger.
 
 ## December 27, 2026 — the form without sign-in
 - People who can't sign in can write to the person who runs the server, and read the answer with a private code. It is off until somebody turns it on, tells nothing about accounts and takes no files.

@@ -106,9 +106,21 @@ python3 server/speed.py ./support
 
 The test needs Linux, Python 3, OpenSSL, a C compiler and PostgreSQL's server programs. It starts everything by itself in a temporary folder and removes it.
 
+## How fast, and how much memory
+
+Measured on December 27, 2026 in containers without a network on a busy server with 8 cores: 2 cores each for PostgreSQL 18 and for the server together with the program that sent the reports. Three times 10,000 made-up reports from 201 people, 8 at a time, every tenth with a picture of 150 KB. Every report came back unchanged each time.
+
+| | In the middle | 95 of 100 | At most |
+| --- | --- | --- | --- |
+| Send a report | 13 to 18 ms | 28 to 39 ms | 685 ms |
+| Open a ticket | 12 to 14 ms | 22 to 29 ms | 211 ms |
+| The queue of the desk, 100 tickets | 4 to 6 ms | 9 to 12 ms | 71 ms |
+
+The server needed 20 MB of memory at most, and PostgreSQL about 190 MB. Identity was a stand-in on the same computer, so a real one adds the way to it.
+
 ## Not there yet
 
-- A test on a real server.
+- A test with real people and a real Identity on a server.
 - Search, joining tickets, and the choices of the setup: they stand in the settings for now.
 - A power cut on a real computer, and hours of random input.
 - Pages of other apps can't call it from a browser yet.
@@ -118,4 +130,4 @@ The test needs Linux, Python 3, OpenSSL, a C compiler and PostgreSQL's server pr
 | Status | In development |
 | Internal document revision | rev.5 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T14:27:02+00:00 |
+| Last edited | 2026-12-27T15:04:33+00:00 |
