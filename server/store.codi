@@ -1,7 +1,8 @@
 // Everything that Support keeps, and who may see or change it. No other file asks the database.
 //
-// Two accounts of the database are used. The owner makes the tables, and only when somebody starts `prepare`. The server itself
-// has an account that can add to the record of changes, but never change or delete what is in there.
+// Three accounts of the database are used. The owner makes the tables, and only when somebody starts `prepare`. The server itself
+// has an account that can add to the record of changes, but never change or delete what is in there. The keeper deletes what has
+// been kept long enough, once a day, and answers nobody.
 // SPDX-License-Identifier: AGPL-3.0-only
 use picture
 use report
@@ -23,26 +24,33 @@ pub struct Place { pub issuer: Text, pub id: Text, pub files: sealing.Key }
 pub struct Me { pub id: Int, pub role: Text, pub product: Text?, pub address: Text }
 pub enum Outcome { New(json.Json), Fine(json.Json), Missing(List[Text]), No(Int, Text) }
 const NOTHING = "there is nothing here"
+const OVER = "this ticket is older than what is kept; write a new one"
 
-fn steps() -> List[sql.Query] = [sql.raw(STEP_1)]
+fn steps() -> List[sql.Query] = [sql.raw(STEP_1), sql.raw(STEP_2)]
+const STEP_2 = embed("tables-2.sql")
 const STEP_1 = embed("tables-1.sql")
 
-// Makes the tables, or brings them up to date, and says what the server's own account may do. Nothing else is allowed to it.
-pub fn prepare(db: postgres.Database, server: Text) -> Int! {
-    if not is_account(server) { fail "this is not the name of a database account" }
+// Makes the tables, or brings them up to date, and says what the other two accounts may do. Nothing else is allowed to them.
+pub fn prepare(db: postgres.Database, server: Text, keeper: Text) -> Int! {
+    if not is_account(server) or not is_account(keeper) or server == keeper { fail "the server and the keeper need database accounts with names of their own" }
     let count = try db.upgrade(steps())
     try db.change(fn(t) -> ! {
-        for what in ["revoke all on all tables in schema public from public, {server}", "grant select on codi_upgrade to {server}",
+        for what in ["revoke all on all tables in schema public from public, {server}, {keeper}", "grant select on codi_upgrade to {server}, {keeper}",
             "grant select, insert on people, helps, files, pieces, tickets, evidence, messages, notes, changes to {server}", "grant update (name, role) on people to {server}",
-            "grant delete on helps, files to {server}", "grant update (state, reason, turn, changed) on tickets to {server}", "grant update (file, removed) on evidence to {server}"] { let done = try t.run(sql.raw(what)) }
+            "grant delete on helps, files to {server}", "grant update (state, reason, turn, changed) on tickets to {server}", "grant update (file, removed) on evidence to {server}",
+            "grant select on tickets, evidence, files, changes to {keeper}", "grant insert on changes to {keeper}", "grant delete on messages, notes, files to {keeper}", "grant select (ticket) on messages, notes to {keeper}",
+            "grant update (title, report, emptied) on tickets to {keeper}", "grant update (file, removed, label) on evidence to {keeper}", "grant update (address) on changes to {keeper}"] { let done = try t.run(sql.raw(what)) }
     })
     return count
 }
 pub fn is_account(t: Text) -> Bool = report.is_name(t.split("_").join("-"))
-// The server doesn't touch the tables, so it only looks whether they fit.
-pub fn ready(db: postgres.Database) -> ! {
+// The server and the keeper don't touch the tables, so they only look whether they fit.
+fn fits(db: postgres.Database) -> ! {
     let row = db.first("select done from codi_upgrade") catch why { fail "the database is not prepared: {why}" }
     match row { Some(r) => { if try r.int("done") != steps().len { fail "the database belongs to another version; start `prepare` first" } }, None => fail "the database is not prepared" }
+}
+pub fn ready(db: postgres.Database) -> ! {
+    try fits(db)
     // It would be a mistake to run with an account that could rewrite the record.
     let could = try (try db.first("select has_table_privilege('changes', 'update') or has_table_privilege('changes', 'delete') or has_table_privilege('changes', 'truncate') as yes")).or_fail("no answer")
     if try could.bool("yes") { fail "the server's database account could change the record of changes; give it an account of its own" }
@@ -176,12 +184,13 @@ pub fn asked(db: postgres.Database, at: Place, me: Me, request: Text) -> Outcome
 // ---- tickets, as the person and as the desk see them ----
 
 fn maybe(t: Text?) -> json.Json = match t { Some(x) => json.Json.Text(x), None => json.Json.Null }
-const LINE = "select t.id, t.kind, t.product, t.title, t.state, t.reason, t.turn, t.received, t.changed, p.name from tickets t join people p on p.id = t.owner where "
+const LINE = "select t.id, t.kind, t.product, t.title, t.state, t.reason, t.turn, t.received, t.changed, t.emptied, p.name from tickets t join people p on p.id = t.owner where "
 fn line(r: sql.Row, desk: Bool) -> List[json.Field]! {
     var out: List[json.Field] = [json.field("number", json.Json.Number(try r.int("id")))]
     for n in ["kind", "product", "title", "state", "reason"] { out.push(json.field(n, maybe(try r.maybe_text(n)))) }
     out.push(json.field("turn", json.Json.Number(try r.int("turn"))))
     for n in ["received", "changed"] { out.push(json.field(n, json.Json.Text(utc(try r.text(n))))) }
+    out.push(json.field("emptied", maybe((try r.maybe_text("emptied")).map(utc))))
     if desk { out.push(json.field("from", maybe(try r.maybe_text("name")))) }
     return out
 }
@@ -197,7 +206,8 @@ fn whole(db: postgres.Database, which: sql.Query, number: Int, desk: Bool) -> Ou
     let r = match try db.first(sql.raw(LINE).add(which).add(" and t.id = {number}")) { Some(r) => r, None => return Outcome.No(404, NOTHING) }
     var out = try line(r, desk)
     let body = try (try db.first("select report from tickets where id = {number}")).or_fail("no report")
-    out.push(json.field("report", try json.parse(try body.bytes("report"))))
+    let words = try body.bytes("report")
+    out.push(json.field("report", if words == "" { json.Json.Null } else { try json.parse(words) }))
     var files: List[json.Json] = []
     for e in try db.rows("select place, kind, mime, size, label, removed is not null as gone from evidence where ticket = {number} order by place") {
         files.push(json.Json.Object([json.field("place", json.Json.Number(try e.int("place"))), json.field("kind", json.Json.Text(try e.text("kind"))), json.field("type", json.Json.Text(try e.text("mime"))), json.field("size", json.Json.Number(try e.int("size"))), json.field("label", maybe(try e.maybe_text("label"))), json.field("removed", json.Json.Bool(try e.bool("gone")))]))
@@ -217,7 +227,7 @@ pub fn desk_one(db: postgres.Database, me: Me, number: Int) -> Outcome! = whole(
 
 // ---- writing ----
 
-fn state_of(t: postgres.Database, which: sql.Query, number: Int) -> Option[sql.Row]! = t.first(sql.query("select t.state, t.reason, t.turn from tickets t where t.id = {number} and ").add(which))
+fn state_of(t: postgres.Database, which: sql.Query, number: Int) -> Option[sql.Row]! = t.first(sql.query("select t.state, t.reason, t.turn, t.emptied is not null as emptied from tickets t where t.id = {number} and ").add(which))
 fn move_to(t: postgres.Database, me: Me, number: Int, old: Text, state: Text, reason: Text?) -> ! {
     let done = try t.run("update tickets set state = {state}, reason = {reason}, turn = turn + 1, changed = clock_timestamp() where id = {number}")
     try me.note(t, Option.Some(number), "state", Option.Some(old), Option.Some(match reason { Some(r) => "{state}: {r}", None => state }))
@@ -226,6 +236,7 @@ enum Box { Messages, Notes }
 
 fn write(db: postgres.Database, me: Me, which: sql.Query, number: Int, request: Text, text: Text, box: Box, support: Bool) -> Outcome! = db.change(fn(t) -> Outcome! {
     let row = match try state_of(t, which, number) { Some(r) => r, None => return Outcome.No(404, NOTHING) }
+    if try row.bool("emptied") { return Outcome.No(409, OVER) }
     let table = match box { Messages => "messages", Notes => "notes" }
     match try t.first(sql.query("select ticket, text from ").add(sql.raw(table)).add(" where author = {me.id} and request = {request}::uuid")) {
         Some(old) => return if try old.int("ticket") == number and try old.text("text") == text { Outcome.Fine(json.Json.Object([])) } else { Outcome.No(409, "this request number was used for something else") }
@@ -257,6 +268,7 @@ fn settle(db: postgres.Database, me: Me, which: sql.Query, number: Int, turn: In
     if (state == "closed") != known or reason.is_some() and not known { return Outcome.No(400, "a closed ticket needs a reason, and no other one has it") }
     return db.change(fn(t) -> Outcome! {
         let row = match try state_of(t, which, number) { Some(r) => r, None => return Outcome.No(404, NOTHING) }
+        if try row.bool("emptied") { return Outcome.No(409, OVER) }
         if try row.int("turn") != turn { return Outcome.No(409, "somebody changed this ticket in the meantime") }
         try move_to(t, me, number, try row.text("state"), state, reason)
         return Outcome.Fine(json.Json.Object([json.field("turn", json.Json.Number(turn + 1))]))
@@ -273,13 +285,56 @@ pub fn own_state(db: postgres.Database, me: Me, number: Int, turn: Int, state: T
 // The pictures and logs of a ticket go at once. What was written stays.
 pub fn forget_evidence(db: postgres.Database, me: Me, number: Int) -> Outcome! = db.change(fn(t) -> Outcome! {
     if not (try state_of(t, "t.owner = {me.id}", number)).is_some() { return Outcome.No(404, NOTHING) }
-    let files = try t.rows("select file from evidence where ticket = {number} and file is not null")
-    if files.len == 0 { return Outcome.Fine(json.Json.Object([])) }
-    let a = try t.run("update evidence set file = null, removed = clock_timestamp() where ticket = {number} and file is not null")
-    for f in files { let id = try f.int("file"); let b = try t.run("delete from files where id = {id} and not exists (select from evidence where file = {id})") }
-    try me.note(t, Option.Some(number), "evidence deleted", Option.Some("{files.len} files"), Option.None)
+    let files = try drop_files(t, number)
+    if files > 0 { try me.note(t, Option.Some(number), "evidence deleted", Option.Some("{files} files"), Option.None) }
     return Outcome.Fine(json.Json.Object([]))
 })
+fn drop_files(t: postgres.Database, number: Int) -> Int! {
+    let files = try t.rows("select file from evidence where ticket = {number} and file is not null")
+    let a = try t.run("update evidence set file = null, removed = clock_timestamp() where ticket = {number} and file is not null")
+    for f in files { let id = try f.int("file"); let b = try t.run("delete from files where id = {id} and not exists (select from evidence where file = {id})") }
+    return files.len
+}
+
+// ---- what has been kept long enough ----
+
+// Days after a ticket was closed, and for the network addresses in the record of changes.
+pub struct Times { pub evidence: Int, pub words: Int, pub addresses: Int }
+pub struct Kept { pub evidence: Int, pub words: Int, pub addresses: Int }
+// One ticket at a time, so that a break in the middle leaves nothing half deleted, and the next run goes on. A ticket that was
+// opened again starts anew.
+pub fn keep(db: postgres.Database, times: Times) -> Kept! {
+    for n in [times.evidence, times.words, times.addresses] { if n < 1 or n > 3650 { fail "things are kept for 1 to 3650 days" } }
+    try fits(db)
+    var out = Kept { evidence: 0, words: 0, addresses: 0 }
+    for r in try db.rows("select id from tickets t where state = 'closed' and changed < now() - make_interval(days => {times.evidence}::int) and exists (select from evidence where ticket = t.id and file is not null) order by id") {
+        let id = try r.int("id")
+        out.evidence += try db.change(fn(t) -> Int! {
+            if not (try t.first("select id from tickets where id = {id} and state = 'closed' and changed < now() - make_interval(days => {times.evidence}::int)")).is_some() { return 0 }
+            let files = try drop_files(t, id)
+            if files > 0 { try record(t, Option.None, Option.None, Option.Some(id), Option.None, "evidence deleted", Option.Some("{files} files"), Option.Some("after {times.evidence} days")) }
+            return files
+        })
+    }
+    for r in try db.rows("select id from tickets where state = 'closed' and emptied is null and changed < now() - make_interval(days => {times.words}::int) order by id") {
+        let id = try r.int("id")
+        out.words += try db.change(fn(t) -> Int! {
+            // The number, the state and the checksum stay, so a receipt is still true.
+            let done = try t.run("update tickets set title = '', report = '', emptied = clock_timestamp() where id = {id} and state = 'closed' and emptied is null and changed < now() - make_interval(days => {times.words}::int)")
+            if done.changed == 0 { return 0 }
+            let files = try drop_files(t, id)
+            for what in ["delete from messages where ticket = ", "delete from notes where ticket = ", "update evidence set label = null where ticket = "] { let gone = try t.run(sql.raw(what).add("{id}")) }
+            try record(t, Option.None, Option.None, Option.Some(id), Option.None, "conversation deleted", Option.None, Option.Some("after {times.words} days"))
+            return 1
+        })
+    }
+    out.addresses = try db.change(fn(t) -> Int! {
+        let done = try t.run("update changes set address = null where address is not null and at < now() - make_interval(days => {times.addresses}::int)")
+        if done.changed > 0 { try record(t, Option.None, Option.None, Option.None, Option.None, "addresses deleted", Option.Some("{done.changed} addresses"), Option.Some("after {times.addresses} days")) }
+        return done.changed
+    })
+    return out
+}
 
 // ---- people, for the administrator ----
 

@@ -143,6 +143,6 @@ With every new border, kind of file, role, connected service or right for an AI.
 | Document control | Value |
 | --- | --- |
 | Status | Plan; nothing built |
-| Internal document revision | rev.2 |
+| Internal document revision | rev.3 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T06:08:49+00:00 |
+| Last edited | 2026-12-27T07:11:46+00:00 |

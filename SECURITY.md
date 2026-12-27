@@ -1,6 +1,6 @@
 # Security and privacy
 
-> The [server](server/README.md) shows rules 2, 5 and 6 in its tests, and rule 1 with a stand-in for Identity. Nothing runs yet, and the rest is planned. What can go wrong, what stops it and how that is tested is in the [threat model](docs/THREAT-MODEL.md).
+> The [server](server/README.md) shows rules 2, 5 and 6 in its tests, rule 1 with a stand-in for Identity, and the times below. Nothing runs yet, and the rest is planned. What can go wrong, what stops it and how that is tested is in the [threat model](docs/THREAT-MODEL.md).
 
 ## Rules
 1. **Sign-in:** GoreeCloud Identity only. There is no open sign-up. An administrator adds people and helpers, and the server enforces it.
@@ -28,6 +28,6 @@ Use [private vulnerability reporting](https://github.com/GoreeCloud/support/secu
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.3 |
+| Internal document revision | rev.4 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T06:08:49+00:00 |
+| Last edited | 2026-12-27T07:11:46+00:00 |

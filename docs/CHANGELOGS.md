@@ -1,5 +1,9 @@
 # Changelogs
 
+## December 27, 2026 — deleting in time
+- The server passed a rehearsal with the engine version that GoreeCloud Identity uses: people, helpers, services, sign-out, blocked accounts and unknown keys. It needed no change. The check with Identity itself is [on its way](https://github.com/GoreeCloud/identity/pull/80).
+- `support keep` deletes pictures and logs 30 days after a ticket is closed, conversations after one year and network addresses after 30 days. The times can be changed. It has a database account of its own.
+
 ## December 27, 2026 — the core of the server
 - Added the [server](../server/README.md) in Codi: sign-in by the rules of GoreeCloud Identity, reports with pictures and logs, receipts, tickets with messages and private notes, helpers for chosen products, and a record of changes that the server itself cannot rewrite.
 - More than 100 checks of what has to work and what has to be refused, with PostgreSQL 16 and 18. Identity is a stand-in there.
@@ -32,6 +36,6 @@ No version was ever released.
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.6 |
+| Internal document revision | rev.7 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T06:08:49+00:00 |
+| Last edited | 2026-12-27T07:11:46+00:00 |
