@@ -1,0 +1,13 @@
+# An Export of GoreeCloud Support
+
+Everything that was in Support at one moment. **Keep it private.** Nothing in it is locked: whoever opens this folder can read every message, private note and picture. Support does not delete it when its time is over, so delete it yourself.
+
+| Here | What it is |
+| --- | --- |
+| `tickets/12.md` | Ticket 12, to read |
+| `tickets/12.json` | The same ticket, for programs. `report` is the report exactly as it was sent, and `digest` its checksum |
+| `files/` | Pictures and logs. Each is named after its checksum |
+| `people.json`, `changes/` | Who has an entry, with which role, and the record of changes |
+| `complete.json` | What belongs to this export. It was written last, so nothing is missing if it is here |
+
+To bring it back into a new, empty Support: `support import SETTINGS FOLDER`. Ticket numbers stay the same.

@@ -69,6 +69,42 @@ pub fn answer(s: Site, x: http.Call, trouble: fn(Text)) -> ! uses net.connect, c
     }
     match a { Some(r) => try x.answer(r), None => {} }
 }
+// All that a new server answers. The code comes from the server itself, so only whoever has it in hand can become its administrator.
+pub fn first(s: Site, x: http.Call, sum: Text, until: Int, done: tasks.Shared[Bool], trouble: fn(Text)) -> ! uses net.connect, clock, random {
+    let a = first_act(s, x, sum, until, done, trouble) catch why {
+        if not tasks.wanted() { fail why }
+        trouble("setup: {why}")
+        later("try again later")
+    }
+    try x.answer(a)
+}
+fn first_act(s: Site, x: http.Call, sum: Text, until: Int, done: tasks.Shared[Bool], trouble: fn(Text)) -> http.Response! uses net.connect, clock, random {
+    let r = x.request
+    if r.path == "/health" and r.method == "GET" { return http.plain("ok\n") }
+    if r.path != "/v1/setup" or r.method != "PUT" { return no(503, "this server is not set up yet") }
+    let c = match try s.identity.who(r.header("authorization").otherwise("")) {
+        Known(c) => c
+        Unknown => return no(401, "sign in first").with_header("WWW-Authenticate", "Bearer error=\"invalid_token\"")
+        Away(why) => {
+            trouble("sign-in: {why}")
+            return later("Identity can't be asked right now")
+        }
+    }
+    if not c.may(DESK_WRITE) or c.product.is_some() { return lacks(DESK_WRITE) }
+    if time.now().ns / time.SECOND - c.at > store.FRESH { return no(403, "sign in again first") }
+    let j = match try parsed(x) { Some(j) => j, None => return no(400, "this is not understood") }
+    let typed = store.code_sum(report.text_in(j, "code").otherwise(""))
+    let here = from(s, r)
+    match try s.guard.check(here, "setup {c.subject}", fn() = typed == sum) {
+        Right => {}
+        Wrong => return no(403, "this is not the setup code of this server")
+        Wait(n) => return no(429, "too many wrong codes; try again later").with_header("Retry-After", "{n}")
+    }
+    if clock_ms() > until { return no(403, "this code is over; start the server again for a new one") }
+    if not try store.first_administrator(s.db, try store.someone(s.db, s.at, c, here)) { return no(409, "this server has an administrator already") }
+    try done.set(true)
+    return told(200, json.Json.Object([json.field("role", json.Json.Text("administrator"))]))
+}
 const CUT = "a file could not be sent to its end"
 fn later(why: Text) -> http.Response = no(503, why).with_header("Retry-After", "10")
 fn lacks(scope: Text) -> http.Response = no(403, "this app has no permission for this").with_header("WWW-Authenticate", "Bearer error=\"insufficient_scope\", scope=\"{scope}\"")

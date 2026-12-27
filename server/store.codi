@@ -1,4 +1,5 @@
-// Everything that Support keeps, and who may see or change it. No other file asks the database.
+// Everything that Support keeps, and who may see or change it. Only `carry` asks the database too: it takes everything out, and brings
+// it back.
 //
 // Three accounts of the database are used. The owner makes the tables, and only when somebody starts `prepare`. The server itself
 // has an account that can add to the record of changes, but never change or delete what is in there. The keeper deletes what has
@@ -23,7 +24,7 @@ const OUTSIDE_FROM_ALL = 60
 const OUTSIDE_ANSWERS = 20
 const CODE_DAYS = 30
 const WAITING_FILES = 60000000
-const FRESH = 300
+pub const FRESH = 300
 
 pub struct Place { pub issuer: Text, pub id: Text, pub files: sealing.Key }
 // Somebody who is signed in. `address` is where the request came from.
@@ -56,8 +57,15 @@ fn fits(db: postgres.Database) -> ! {
     let row = db.first("select done from codi_upgrade") catch why { fail "the database is not prepared: {why}" }
     match row { Some(r) => { if try r.int("done") != steps().len { fail "the database belongs to another version; start `prepare` first" } }, None => fail "the database is not prepared" }
 }
-pub fn ready(db: postgres.Database) -> ! {
+pub fn ready(db: postgres.Database, at: Place) -> ! {
     try fits(db)
+    // After a restore, somebody may have taken the wrong key. Better to hear it now than when a picture is missing.
+    match try db.first("select f.owner, f.sha256, p.sealed from pieces p join files f on f.id = p.file where p.place = 0 limit 1") {
+        Some(r) => { let first = at.files.open(try r.bytes("sealed"), about(try r.int("owner"), try r.text("sha256"), 0)) catch { fail "the key for files does not open the files of this database" } }
+        None => {}
+    }
+}
+pub fn safe(db: postgres.Database) -> ! {
     // It would be a mistake to run with an account that could rewrite the record.
     let could = try (try db.first("select has_table_privilege('changes', 'update') or has_table_privilege('changes', 'delete') or has_table_privilege('changes', 'truncate') as yes")).or_fail("no answer")
     if try could.bool("yes") { fail "the server's database account could change the record of changes; give it an account of its own" }
@@ -71,6 +79,20 @@ pub fn administrator(db: postgres.Database, issuer: Text, subject: Text) -> ! {
         try record(t, Option.None, Option.None, Option.None, Option.Some(try row.int("id")), "administrator", Option.None, Option.Some("made on the server"))
     })
 }
+
+// Without an administrator, a server only waits for its first one.
+const WITH_CODE = "made with the setup code"
+pub fn is_set_up(db: postgres.Database) -> Bool! = (try db.first("select id from people where role = 'administrator' limit 1")).is_some()
+// Whoever has the setup code. It makes the first administrator, and never a second one.
+pub fn first_administrator(db: postgres.Database, me: Me) -> Bool! = db.change(fn(t) -> Bool! {
+    if try is_set_up(t) { return false }
+    let done = try t.run("update people set role = 'administrator' where id = {me.id} and role = 'person'")
+    if done.changed != 1 { return false }
+    try record(t, Option.Some(me.id), Option.Some(me.address), Option.None, Option.Some(me.id), "administrator", Option.None, Option.Some(WITH_CODE))
+    return true
+})
+// What was done on the server itself, by whoever has it in hand.
+pub fn on_the_server(t: postgres.Database, what: Text, new: Text) -> ! = record(t, Option.None, Option.None, Option.None, Option.None, what, Option.None, Option.Some(new))
 
 // A change that can't be recorded is not made: both are in the same change of the database.
 fn record(t: postgres.Database, who: Int?, address: Text?, ticket: Int?, about: Int?, what: Text, old: Text?, new: Text?) -> ! {
@@ -112,16 +134,30 @@ pub fn keep_file(db: postgres.Database, at: Place, me: Me, sum: Text, mime: Text
     picture.check(data, mime) catch why { return Outcome.No(415, why) }
     let waiting = try (try db.first("select coalesce(sum(size), 0)::bigint as size from files f where owner = {me.id} and sha256 <> {sum} and not exists (select from evidence where file = f.id)")).or_fail("no sum")
     if try waiting.int("size") + data.len > WAITING_FILES { return Outcome.No(429, "too many files are waiting for their report") }
-    try db.change(fn(t) -> ! {
-        let row = match try t.first("insert into files (owner, sha256, mime, size) values ({me.id}, {sum}, {mime}, {data.len}) on conflict (owner, sha256) do nothing returning id") { Some(r) => r, None => return }
-        let id = try row.int("id")
-        for i in 0..pieces(data.len) {
-            let to = if (i + 1) * PIECE < data.len { (i + 1) * PIECE } else { data.len }
-            let sealed = try at.files.seal(data.slice(i * PIECE, to), about(me.id, sum, i))
-            let done = try t.run("insert into pieces (file, place, sealed) values ({id}, {i}, {sql.bytes(sealed)})")
-        }
-    })
+    try db.change(fn(t) -> ! { let id = try put_file(t, at, me.id, sum, mime, data) })
     return Outcome.Fine(json.Json.Object([json.field("sha256", json.Json.Text(sum)), json.field("size", json.Json.Number(data.len))]))
+}
+// Puts a file that was looked at into locked pieces. If its owner has it already, nothing is done.
+pub fn put_file(t: postgres.Database, at: Place, owner: Int, sum: Text, mime: Text, data: Text) -> Int! uses random {
+    let row = match try t.first("insert into files (owner, sha256, mime, size) values ({owner}, {sum}, {mime}, {data.len}) on conflict (owner, sha256) do nothing returning id") {
+        Some(r) => r
+        None => return (try (try t.first("select id from files where owner = {owner} and sha256 = {sum}")).or_fail("no file")).int("id")
+    }
+    let id = try row.int("id")
+    for i in 0..pieces(data.len) {
+        let to = if (i + 1) * PIECE < data.len { (i + 1) * PIECE } else { data.len }
+        let sealed = try at.files.seal(data.slice(i * PIECE, to), about(owner, sum, i))
+        let done = try t.run("insert into pieces (file, place, sealed) values ({id}, {i}, {sql.bytes(sealed)})")
+    }
+    return id
+}
+// The whole of a file at once, for an export.
+pub fn whole_file(t: postgres.Database, at: Place, id: Int) -> Text! {
+    let f = try (try found(try t.first("select id, owner, sha256, mime, size from files where id = {id}"))).or_fail("no file")
+    var out = ""
+    for i in 0..pieces(f.size) { out += try at.files.open(try (try (try t.first("select sealed from pieces where file = {id} and place = {i}")).or_fail("a file has lost a piece")).bytes("sealed"), about(f.owner, f.sum, i)) }
+    if hash.sha256(out) != f.sum { fail "a file is not what it was" }
+    return out
 }
 const PIECE = 262144
 fn pieces(size: Int) -> Int = (size + PIECE - 1) / PIECE
@@ -349,16 +385,49 @@ pub fn keep(db: postgres.Database, times: Times) -> Kept! {
     return out
 }
 
+// ---- after a restore ----
+
+// What people deleted before its time, and codes that were ended. An older backup still holds it, so it has to be done again there.
+pub fn deletions(db: postgres.Database) -> Text! {
+    try fits(db)
+    var out: List[Text] = []
+    for r in try db.rows("select distinct ticket, what from changes where what in ('evidence deleted', 'private code ended') and ticket is not null order by ticket, what") { out.push("{if try r.text("what") == "private code ended" { "code" } else { "files" }} {try r.int("ticket")}") }
+    return out.join("\n")
+}
+pub fn delete_again(db: postgres.Database, list: Text) -> Int! {
+    try fits(db)
+    var todo: List[Todo] = []
+    for l in list.split("\n").filter(fn(l) = l != "") {
+        let p = l.split(" ")
+        if p.len != 2 or p[0] != "files" and p[0] != "code" { fail "this is not a list of deletions" }
+        todo.push(Todo { files: p[0] == "files", ticket: p[1].parse_int() catch { fail "this is not a list of deletions" } })
+    }
+    return db.change(fn(t) -> Int! {
+        var count = 0
+        for d in todo {
+            let what = if d.files { "evidence deleted" } else { "private code ended" }
+            let changed = if d.files { try drop_files(t, d.ticket) } else { (try t.run("update tickets set code = null where id = {d.ticket} and code is not null")).changed }
+            if changed > 0 {
+                try record(t, Option.None, Option.None, Option.Some(d.ticket), Option.None, what, Option.None, Option.Some("again, after a restore"))
+                count += 1
+            }
+        }
+        return count
+    })
+}
+struct Todo { files: Bool, ticket: Int }
+
 // ---- the form without sign-in ----
 
 // Letters and digits that nobody mixes up. 16 of them hold 80 random bits.
 const CODE = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
-fn new_code() -> Text! uses random {
+pub fn new_code() -> Text! uses random {
     let b = try random.bytes(16)
     var out = ""
     for i in 0..16 { let at = b.byte(i) & 31; out += CODE.slice(at, at + 1) }
     return out
 }
+pub fn in_groups(code: Text) -> Text = "{code.slice(0, 4)} {code.slice(4, 8)} {code.slice(8, 12)} {code.slice(12, 16)}"
 // As somebody types it: small letters, spaces and lines between don't matter.
 pub fn code_sum(typed: Text) -> Text {
     var out = "code "
@@ -378,7 +447,7 @@ pub fn outside(db: postgres.Database, address: Text, request: Text, name: Text?,
     let digest = hash.sha256(body)
     let code = try new_code()
     let sum = code_sum(code)
-    let shown = Outcome.New(json.Json.Object([json.field("code", json.Json.Text("{code.slice(0, 4)} {code.slice(4, 8)} {code.slice(8, 12)} {code.slice(12, 16)}"))]))
+    let shown = Outcome.New(json.Json.Object([json.field("code", json.Json.Text(in_groups(code)))]))
     return db.change(fn(t) -> Outcome! {
         let me = try outsider(t, address)
         match try t.first("select id, digest = {digest} and outside_name is not distinct from {name}::text and received > now() - interval '1 hour' and turn = 1 and not exists (select from messages where ticket = tickets.id) as same from tickets where owner = {me.id} and request = {request}::uuid") {

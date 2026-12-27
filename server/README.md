@@ -10,9 +10,12 @@ The core of the server, in [Codi](https://github.com/GoreeCloud/codi) with Postg
 | [`picture.codi`](picture.codi) | Looks into every file, and refuses what is more than a picture or plain text |
 | [`signin.codi`](signin.codi) | Asks Identity who somebody is, by its [rules for services](https://github.com/GoreeCloud/identity/blob/main/docs/SERVICE-ACCESS-TOKENS.md) |
 | [`store.codi`](store.codi), [`tables-1.sql`](tables-1.sql), [`tables-2.sql`](tables-2.sql), [`tables-3.sql`](tables-3.sql) | Everything that is kept, and the one rule about who sees it |
+| [`carry.codi`](carry.codi), [`export.txt`](export.txt) | Takes everything out into a folder, and brings it back |
 | [`web.codi`](web.codi) | The addresses, and the permission that each one needs |
 | [`main.codi`](main.codi) | Settings and start |
-| [`test.py`](test.py) | More than 100 checks of what has to work and what has to be refused |
+| [`test.py`](test.py) | More than 170 checks of what has to work and what has to be refused |
+| [`powercut.py`](powercut.py) | Cuts the power of a played disk again and again, and looks whether every receipt was true |
+| [`speed.py`](speed.py) | Thousands of made-up reports: is each one there, how long does it take, and how much memory |
 | [`examples.json`](examples.json) | The [examples](https://github.com/GoreeCloud/gc-ui/blob/ed63fb2e6a0c7cccdc473877f8c500332eb347eb/lab/support/examples.json) of the shared format, unchanged, from GoreeCloud UI (MIT) |
 
 ## Addresses
@@ -45,6 +48,12 @@ All start with `/v1`, speak JSON and need `Authorization: Bearer` with an access
 **Such a message never proves who wrote it.** The desk gets `outside: true` and the written name apart from real senders, and has to show that. Nobody's sign-in may be changed because of it alone. The form never looks at an account, takes no files, and has limits for each address and for everybody together. A code ends 30 days after the ticket is closed.
 
 Lists come in parts of 100. `?after=` with the last number gives the next part. `turn` counts the changes of a ticket: if somebody else was faster, nothing is overwritten.
+
+## A new server
+
+Without an administrator, `support serve` prints a setup code. Until somebody has used it, only its own computer can reach the server, whatever the settings say, and it answers one thing:
+
+`PUT /v1/setup` with `{"code": "…"}`, from somebody who is signed in at Identity and whose app has `support.desk.write`. That person becomes the administrator, and the ordinary server starts by itself. The code works once and for an hour, and a new start makes a new one. If the server's own computer can't be used for this, `support administrator` does the same by hand.
 
 ## Permissions
 
@@ -81,6 +90,7 @@ One JSON file. Every key and password stands in a file of its own that only the 
 ```
 
 - `support prepare SETTINGS` makes the tables with the owner's account. `support administrator SETTINGS SUBJECT` makes the first administrator, by the name that Identity gives. `support serve SETTINGS` starts the server, with an account that cannot change the record of changes. It refuses to start with a stronger one.
+- `support export SETTINGS FOLDER`, `support import SETTINGS FOLDER`, `support deletions SETTINGS` and `support delete-again SETTINGS FILE` belong to [backup, restore and export](../docs/BACKUP.md).
 - `support keep SETTINGS` deletes what has been kept long enough. Start it once a day. It counts from the day a ticket was closed: pictures and logs go first, and later every word of the conversation. The number, the state and the checksum stay, so a receipt is still true. Network addresses leave the record of changes, and the record itself stays. It has a database account of its own, which can do this and nothing else.
 - `proxy` is only for a server that nobody can reach except the program in front of it.
 - **Set these in its environment:** `MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=1048576 MALLOC_MMAP_THRESHOLD_=262144`. Without them it needed 260 MB after many large pictures. With them it was 48 MB at most, and 17 MB afterwards.
@@ -90,6 +100,8 @@ One JSON file. Every key and password stands in a file of its own that only the 
 ```
 codi build server/main.codi -o support
 python3 server/test.py path/to/codi
+sudo python3 server/powercut.py path/to/codi
+python3 server/speed.py ./support
 ```
 
 The test needs Linux, Python 3, OpenSSL, a C compiler and PostgreSQL's server programs. It starts everything by itself in a temporary folder and removes it.
@@ -97,13 +109,13 @@ The test needs Linux, Python 3, OpenSSL, a C compiler and PostgreSQL's server pr
 ## Not there yet
 
 - A test on a real server.
-- Export and import, search, joining tickets, setup with a one-time code.
-- A test of backup and restore, a real power cut, and hours of random input.
+- Search, joining tickets, and the choices of the setup: they stand in the settings for now.
+- A power cut on a real computer, and hours of random input.
 - Pages of other apps can't call it from a browser yet.
 
 | Document control | Value |
 | --- | --- |
 | Status | In development |
-| Internal document revision | rev.4 |
+| Internal document revision | rev.5 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T13:41:24+00:00 |
+| Last edited | 2026-12-27T14:27:02+00:00 |

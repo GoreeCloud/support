@@ -3,7 +3,12 @@
 //   support prepare SETTINGS                  makes the tables, with the owner's account
 //   support administrator SETTINGS SUBJECT    makes the first administrator
 //   support keep SETTINGS                     deletes what has been kept long enough; start it once a day
+//   support export SETTINGS FOLDER            takes everything out, into a new folder
+//   support import SETTINGS FOLDER            brings it back, into an empty Support
+//   support deletions SETTINGS                lists what people deleted; do it again after an older backup was restored
+//   support delete-again SETTINGS FILE        does it again
 // SPDX-License-Identifier: AGPL-3.0-only
+use carry
 use report
 use signin
 use store
@@ -18,9 +23,10 @@ use std.sealing
 use std.signatures
 use std.tasks
 
-fn main() -> ! uses io, net, clock, env, random, fs.read {
+fn main() -> ! uses io, net, clock, env, random, fs {
     let a = args()
-    if a.len < 2 or not ["serve", "prepare", "administrator", "keep"].contains(a[0]) or a.len != (if a[0] == "administrator" { 3 } else { 2 }) { fail "usage: support serve|prepare|keep SETTINGS, or support administrator SETTINGS SUBJECT" }
+    let two = ["serve", "prepare", "keep", "deletions"]
+    if not (a.len == 2 and two.contains(a[0]) or a.len == 3 and ["administrator", "export", "import", "delete-again"].contains(a[0])) { fail "usage: support serve|prepare|keep|deletions SETTINGS, support export|import SETTINGS FOLDER, support delete-again SETTINGS FILE, or support administrator SETTINGS SUBJECT" }
     let s = json.parse(try read_file(a[1])) catch why { fail "the settings are not valid JSON: {why}" }
     let d = try part(s, "database")
     let who = match a[0] { "serve" => "server", "keep" => "keeper", _ => "owner" }
@@ -39,17 +45,33 @@ fn main() -> ! uses io, net, clock, env, random, fs.read {
         let gone = try postgres.open(to, fn(db) = store.keep(db, times))
         return print("deleted {gone.evidence} files, {gone.words} conversations and {gone.addresses} addresses")
     }
+    if a[0] == "deletions" {
+        return print(try postgres.open(to, store.deletions))
+    }
+    if a[0] == "delete-again" {
+        let list = (try files.read(a[2], 10000000)).data
+        return print("deleted {try postgres.open(to, fn(db) = store.delete_again(db, list))} again")
+    }
     let i = try part(s, "identity")
     let issuer = try said(i, "issuer")
     if a[0] == "administrator" {
         try postgres.open(to, fn(db) = store.administrator(db, issuer, a[2]))
         return print("done")
     }
-    try serve(s, i, issuer, to)
+    let at = store.Place { issuer: issuer, id: try said(s, "id"), files: try sealing.key(try secret_in(try said(s, "files_key_file"))) }
+    if not report.is_name(at.id) { fail "`id` has to be a name such as \"support\"" }
+    if a[0] == "export" or a[0] == "import" {
+        let done = try postgres.open(to, fn(db) -> carry.Count! {
+            try store.ready(db, at)
+            return if a[0] == "export" { try carry.out(db, at, a[2]) } else { try carry.back(db, at, a[2]) }
+        })
+        return print("{a[0]}ed {done.text()}")
+    }
+    try serve(s, i, at, to)
     print("ended")
 }
 
-fn serve(s: json.Json, i: json.Json, issuer: Text, to: postgres.Server) -> ! uses io, net, clock, random, fs.read {
+fn serve(s: json.Json, i: json.Json, at: store.Place, to: postgres.Server) -> ! uses io, net, clock, random, fs.read {
     var programs: List[signin.Program] = []
     match i.get("programs").otherwise(json.Json.Null) {
         Object(l) => { for f in l { programs.push(signin.Program { client: f.name, product: try report.text_in(i.get("programs").otherwise(json.Json.Null), f.name).or_fail("a program needs a product") }) } }
@@ -57,32 +79,59 @@ fn serve(s: json.Json, i: json.Json, issuer: Text, to: postgres.Server) -> ! use
     }
     for p in programs { if not report.is_name(p.product) { fail "a program needs a product, such as \"backup\"" } }
     let trust = match report.text_in(i, "certificates") { Some(f) => [try read_file(f)], None => [] }
-    let who = signin.Settings { issuer: issuer, key: try signatures.private_key(try secret_in(try said(i, "key_file"))), trust: trust, people: try names(i, "people"), programs: programs }
-    let at = store.Place { issuer: issuer, id: try said(s, "id"), files: try sealing.key(try secret_in(try said(s, "files_key_file"))) }
-    if not report.is_name(at.id) { fail "`id` has to be a name such as \"support\"" }
+    let who = signin.Settings { issuer: at.issuer, key: try signatures.private_key(try secret_in(try said(i, "key_file"))), trust: trust, people: try names(i, "people"), programs: programs }
     var how = http.on(report.number_in(s, "port"))
     how.place.address = report.text_in(s, "address").otherwise("127.0.0.1")
     how.place.plain = s.get("plain") == Option.Some(json.Json.Bool(true))
     how.body = 10000000
     how.names = try names(s, "names")
     try postgres.open(to, fn(db) -> ! {
-        try store.ready(db)
-        try guesses.in_memory(guesses.rules(), fn(guard) = signin.open(who, fn(identity) = tasks.share(0, fn(uploads) = net.listen(how.place, fn(l) -> ! {
-            print("port {l.port}")
+        try store.ready(db, at)
+        try store.safe(db)
+        try guesses.in_memory(guesses.rules(), fn(guard) = signin.open(who, fn(identity) = tasks.share(0, fn(uploads) -> ! {
             let site = web.Site { db: db, identity: identity, at: at, files: uploads, proxy: s.get("proxy") == Option.Some(json.Json.Bool(true)), outside: s.get("outside") == Option.Some(json.Json.Bool(true)), guard: guard }
-            let both = try tasks.both(fn() -> Bool! {
-                try http.serve_calls_at(l, how, fn(x) = web.answer(site, x, trouble), trouble)
-                return true
-                }, fn() -> Bool! {
-                    while not net.stopping() {
-                        let gone = store.tidy(db) catch why { trouble("tidying up: {why}"); 0 }
-                        for m in 0..600 { if not net.stopping() { try tasks.sleep(1000) } }
-                    }
+            if not try store.is_set_up(db) { try set_up(site, how) }
+            if net.stopping() { return }
+            try net.listen(how.place, fn(l) -> ! {
+                print("port {l.port}")
+                let both = try tasks.both(fn() -> Bool! {
+                    try http.serve_calls_at(l, how, fn(x) = web.answer(site, x, trouble), trouble)
                     return true
+                    }, fn() -> Bool! {
+                        while not net.stopping() {
+                            let gone = store.tidy(db) catch why { trouble("tidying up: {why}"); 0 }
+                            for m in 0..600 { if not net.stopping() { try tasks.sleep(1000) } }
+                        }
+                        return true
+                })
             })
-        }))))
+        })))
     })
 }
+// Until there is an administrator, only this computer can reach the server, whatever the settings say, and it answers nothing else.
+// The code is made anew at every start, and is worth nothing after an hour or after it was used.
+fn set_up(site: web.Site, how: http.Server) -> ! uses io, net, clock, random {
+    var here = how
+    here.place.address = "127.0.0.1"
+    let code = try store.new_code()
+    let until = clock_ms() + 3600000
+    tasks.share(false, fn(done) = net.listen(here.place, fn(l) -> ! {
+        print("setup port {l.port}")
+        print("setup code {store.in_groups(code)}")
+        let both = try tasks.both(fn() -> Bool! {
+            while not net.stopping() {
+                // A moment for the answer to arrive, before this server ends and the real one starts.
+                if try done.get() { try tasks.sleep(1000); fail SET_UP }
+                try tasks.sleep(200)
+            }
+            return true
+            }, fn() -> Bool! {
+                try http.serve_calls_at(l, here, fn(x) = web.first(site, x, store.code_sum(code), until, done, trouble), trouble)
+                return true
+        })
+    })) catch why { if why != SET_UP { fail why } }
+}
+const SET_UP = "it is set up"
 fn trouble(why: Text) uses io { print_error("trouble: {why}") }
 
 fn part(j: json.Json, name: Text) -> json.Json! = j.get(name).or_fail("`{name}` is missing in the settings")

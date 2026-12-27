@@ -30,13 +30,13 @@ b64 = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
 new = lambda: str(uuid.uuid4())
 
 class Database:
-    def __init__(self, home):
+    def __init__(self, home, more=(), conf=""):
         self.home, self.port, self.who = home, free_port(), "postgres" if os.getuid() == 0 else None
         self.words = {"root": secrets.token_hex(12), "support_owner": secrets.token_hex(12), "support_server": secrets.token_hex(12), "support_keeper": secrets.token_hex(12)}
         home.mkdir(); (home / "word").write_text(self.words["root"])
         if self.who: run("chown", "-R", self.who, home)
-        self.call("initdb", "-D", home / "d", "-U", "root", "-A", "scram-sha-256", f"--pwfile={home}/word", "-E", "UTF8", "--no-locale")
-        (home / "d" / "postgresql.auto.conf").write_text(f"port = {self.port}\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = ''\n")
+        self.call("initdb", "-D", home / "d", "-U", "root", "-A", "scram-sha-256", f"--pwfile={home}/word", "-E", "UTF8", "--no-locale", *more)
+        (home / "d" / "postgresql.auto.conf").write_text(f"port = {self.port}\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = ''\n{conf}")
         self.start()
         for name in ("support_owner", "support_server", "support_keeper"): self.sql(f"create role {name} login password '{self.words[name]}'", base="postgres")
         self.sql("create database support owner support_owner", base="postgres")
@@ -82,7 +82,8 @@ class Identity:
                 claims = json.loads(base64.urlsafe_b64decode(form["token"].split(".")[1] + "=="))
                 if form["token"] in me.ended or claims["sub"] in me.ended: return self.say(200, {"active": False})
                 self.say(200, {"active": True, "sub": claims["sub"], "client_id": claims["client_id"], "username": claims["sub"].split("-")[0].title(), **me.lies})
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); self.server.daemon_threads = True; self.server.handle_error = lambda *a: None
+        class Many(http.server.ThreadingHTTPServer): request_queue_size = 128
+        self.server = Many(("127.0.0.1", 0), H); self.server.daemon_threads = True; self.server.handle_error = lambda *a: None
         self.issuer = f"http://127.0.0.1:{self.server.server_port}/realms/family"; threading.Thread(target=self.server.serve_forever, daemon=True).start()
         run("openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", home / "support.key"); (home / "support.key").chmod(0o600)
         run("openssl", "pkey", "-in", home / "support.key", "-pubout", "-out", home / "support.pub")
@@ -132,6 +133,90 @@ class Server:
         try: return r.status, json.loads(data)
         except ValueError: return r.status, data
     def memory(self, what): return int(next(l for l in pathlib.Path(f"/proc/{self.p.pid}/status").read_text().splitlines() if l.startswith(what)).split()[1]) / 1024
+
+def begin(home, program, settings, where, i, base):
+    """A new server: only whoever has it in hand becomes its first administrator [43]."""
+    settings.write_text(json.dumps({**where, "address": "0.0.0.0", "plain": True})); log = open(home / "log-setup", "w+")
+    p = subprocess.Popen([program, "serve", settings], stdout=subprocess.PIPE, stderr=log, text=True, env=TIDY); settings.write_text(json.dumps(where))
+    port, code = int(p.stdout.readline().split()[2]), p.stdout.readline().removeprefix("setup code ").strip(); s = Server.__new__(Server); s.port = port
+    here = [l.split()[1].split(":")[0] for l in pathlib.Path("/proc/net/tcp").read_text().splitlines()[1:] if l.split()[3] == "0A" and int(l.split()[1].split(":")[1], 16) == port]
+    ok("a new server can be reached from its own computer only, whatever the settings say [43]", here == ["0100007F"], here); ok("the setup code is long and new", re.fullmatch(r"([2-9A-HJ-NP-Z]{4} ){3}[2-9A-HJ-NP-Z]{4}", code) is not None)
+    boss, sam, robot = Person(i, "boss", ALL + " " + DESK), Person(i, "sam"), Person(i, "robot", DESK, "backup-worker", auth_time=None); give = lambda who, c, **k: s.ask("PUT", "/v1/setup", {"code": c}, who, **k)[0]
+    ok("it answers nothing else before that [43]", [s.ask(m, q, b"{}" if m == "PUT" else None, boss)[0] for m, q in (("GET", "/v1/tickets"), ("PUT", f"/v1/reports/{new()}"), ("GET", "/v1/desk/people"), ("GET", "/v1/setup"), ("PUT", f"/v1/outside/messages/{new()}"))] == [503] * 5 and s.ask("GET", "/health")[0] == 200)
+    ok("the code alone is not enough", [give(None, code), give(sam, code), give(robot, code), give(boss.token(auth_time=int(time.time()) - 900), code)] == [401, 403, 403, 403]); evil = Person(i, "evil", DESK); res = [give(evil, "ABCD EFGH JKLM NPQR") for _ in range(7)]
+    ok("guessing is refused and slowed down [43]", res == [403] * 6 + [429], res); ok("a wrong code leaves nothing behind", base.sql("select count(*) from people where role <> 'outside'") == "0")
+    two = Person(i, "two", DESK)
+    with ThreadPoolExecutor(2) as pool: res = sorted(pool.map(lambda w: give(w, code.lower().replace(" ", "")), (boss, two)))
+    ok("the code makes one administrator, also if two use it at once [43]", res == [200, 409] and base.sql("select count(*) from people where role = 'administrator'") == "1", res); boss = next(w for w in (boss, two) if base.sql("select subject from people where role = 'administrator'") == w.sub)
+    ok("then the server starts by itself, and the code is worth nothing", (line := p.stdout.readline()).startswith("port ")); s.port = int(line.split()[1]); ok("it is an ordinary server now", s.ask("GET", "/v1/desk/me", who=Person.token(boss)) == (200, {"role": "administrator"}) and give(two, code) in (403, 404))
+    p.terminate(); ok("it stops in order after setup", p.wait(30) == 0); log.seek(0); ok("setup leaves no code in the log of errors", code not in log.read()); base.sql("truncate people, changes restart identity cascade"); base.sql("insert into people (issuer, subject, role) values ('', '', 'outside')")
+
+# Everything that has to be the same after an export came back. The files get new keys and numbers of their own.
+SAME = {"people": "select * from people order by id", "helps": "select * from helps order by 1, 2", "tickets": "select * from tickets order by id", "messages": "select * from messages order by id", "notes": "select * from notes order by id",
+    "evidence": "select e.ticket, e.place, e.kind, e.mime, e.size, e.sha256, e.label, e.removed, f.owner, f.sha256, f.mime, f.size from evidence e left join files f on f.id = e.file order by 1, 2", "changes": "select * from changes where what not in ('exported', 'imported') order by id"}
+def carried(home, base, program, where, i, s, people, kept):
+    """Export and import, backup and restore."""
+    alex, boss = people
+    def at(name, **change):
+        f = home / f"{name}.json"; f.write_text(json.dumps({**where, "database": {**where["database"], "name": name}, **change})); return f
+    def empty(name): base.sql(f"create database {name} owner support_owner", base="postgres"); f = at(name); run(program, "prepare", f); return f
+    do = lambda *a: subprocess.run([str(x) for x in (program, *a)], capture_output=True, text=True, env=TIDY, timeout=120)
+    counts = lambda name: base.sql("select (select count(*) from people), (select count(*) from tickets), (select count(*) from files), (select count(*) from changes)", base=name)
+
+    # A ticket with everything that could be dangerous on a page.
+    pic, log = png(seed=901), b"started\nfailed\n"; [s.ask("PUT", "/v1/files/" + sha(d), d, alex, {"Content-Type": m}) for d, m in ((pic, "image/png"), (log, "text/plain"))]
+    T = int(s.ask("PUT", f"/v1/reports/{new()}", report("![x](https://evil.example/a.png)\n<img src=x>\n# Größe 🐞", evidence=[named(pic, label="A [line](x)"), named(log, "text/plain")]), alex)[1]["reference"])
+    s.ask("PUT", f"/v1/tickets/{T}/messages/{new()}", {"text": "One\nTwo"}, alex); s.ask("PUT", f"/v1/desk/tickets/{T}/notes/{new()}", {"text": "Only for us"}, boss)
+    here, box = at("support"), home / "export"; start = time.monotonic(); r = do("export", here, box); took = time.monotonic() - start; n = int(base.sql("select count(*) from tickets"))
+    ok("an export takes everything out", r.returncode == 0 and r.stdout.startswith(f"exported {n} tickets, "), (r.stdout + r.stderr).strip() + f", {took:.1f} s"); ok("nobody else on the computer can open it", (box.stat().st_mode & 0o777, (box / "people.json").stat().st_mode & 0o777) == (0o700, 0o600))
+    ok("it never writes into a folder that is there", "a new one" in do("export", here, box).stderr); page = (box / "tickets" / f"{T}.md").read_text(); told = json.loads((box / "tickets" / f"{T}.json").read_text())
+    ok("a page has all words, and loads nothing when it is opened [39]", "Größe 🐞" in page and "Only for us" in page and "> One  \n> Two" in page and "\\!\\[x\\]" in page and "\\<img" in page and "![" not in page.replace("\\!\\[", "") and f"](../files/{sha(pic)}.png)" in page)
+    ok("pictures and reports are the same bytes", (box / "files" / f"{sha(pic)}.png").read_bytes() == pic and sha(told["report"].encode()) == told["digest"])
+    there = empty("again"); r = do("import", there, box); ok("an import brings it all back", r.returncode == 0 and r.stdout.startswith(f"imported {n} tickets, "), (r.stdout + r.stderr).strip())
+    ok("every table has the same rows, with the same numbers and times", [k for k, q in SAME.items() if base.sql(q) != base.sql(q, base="again")] == [], ", ".join(SAME)); ok("only into an empty Support", "an empty one only" in do("import", there, box).stderr)
+    r = do("export", there, home / "export2"); same = lambda d: {str(p.relative_to(d)): sha(p.read_bytes()) for p in sorted(d.rglob("*")) if p.is_file() and p.parts[-2] in ("tickets", "files") or p.name == "people.json"}; ok("a second export is the same, byte for byte", same(box) == same(home / "export2") and len(same(box)) > 2 * n, len(same(box)))
+    other = Server(program, at("again", files_key_file=where["files_key_file"]), home / "log-again"); ok("people go on where they were", other.ask("GET", f"/v1/tickets/{T}/files/1", who=alex) == (200, pic) and other.ask("GET", f"/v1/tickets/{T}", who=alex)[1] == s.ask("GET", f"/v1/tickets/{T}", who=alex)[1] and all(other.ask("GET", f"/v1/reports/{k}", who=w)[1] == x for k, (w, x, _) in list(kept.items())[:50]))
+    st, x = other.ask("PUT", f"/v1/reports/{new()}", report("After the move"), alex); ok("the next ticket gets the next number", (st, x["reference"]) == (201, str(int(base.sql("select max(id) from tickets")) + 1))); other.p.terminate(); other.p.wait(30)
+
+    # Folders that somebody made up or changed.
+    none = empty("none"); was = counts("none"); let = []
+    def bad(name, change, seal=True):
+        d = home / "bad"; shutil.rmtree(d, ignore_errors=True); shutil.copytree(box, d, symlinks=True); change(d)
+        if seal and (d / "complete.json").exists():  # Whoever changes something can write the right checksum too.
+            j = json.loads((d / "complete.json").read_text()); [q.update(sha256=sha((d / q["path"]).read_bytes())) for q in j["parts"] if (d / q["path"]).is_file()]; (d / "complete.json").write_text(json.dumps(j))
+        r = do("import", none, d)
+        if r.returncode != 1 or not r.stderr.strip() or counts("none") != was: let.append((name, r.stdout, r.stderr[-200:]))
+    def in_file(path, f):
+        def change(d): j = json.loads((d / path).read_text()); f(j); (d / path).write_text(json.dumps(j))
+        return change
+    here_ = f"tickets/{T}.json"; outside_id = next(p["id"] for p in told_people(box) if p["role"] == "outside")
+    def link(d): (d / "secret").write_bytes(pic); (d / "files" / f"{sha(pic)}.png").unlink(); (d / "files" / f"{sha(pic)}.png").symlink_to(d / "secret")
+    def folder(d): (d / "files").rename(d / "elsewhere"); (d / "files").symlink_to(d / "elsewhere")
+    def page_as_picture(d): b = b"<svg/>"; (d / "files" / f"{sha(b)}.png").write_bytes(b); in_file(here_, lambda j: (j["evidence"][0].update(sha256=sha(b), size=len(b)), j.update(report=j["report"].replace(sha(pic), sha(b)).replace(f'"size":{len(pic)}', f'"size":{len(b)}')), j.update(digest=sha(j["report"].encode()))))(d)
+    tricks = {"without its last file": lambda d: (d / "complete.json").unlink(), "a missing ticket": lambda d: (d / here_).unlink(), "a missing picture": lambda d: (d / "files" / f"{sha(pic)}.png").unlink(), "another picture": lambda d: (d / "files" / f"{sha(pic)}.png").write_bytes(png(seed=5)), "a link to a file": link, "a link to a folder": folder, "a page in place of a picture": page_as_picture,
+        "a path that leaves the folder": lambda d: ((d.parent / "outside.json").write_text(json.dumps([{"id": 10 ** 7, "at": "2026-12-27 10:00:00+00", "what": "reported"}])), in_file("complete.json", lambda j: (j["parts"].append({"path": "../outside.json", "sha256": ""}), j.update(changes=j["changes"] + 1)))(d)), "a whole path": in_file("complete.json", lambda j: j["parts"].append({"path": "/etc/passwd", "sha256": "a" * 64})), "a ticket twice": in_file("complete.json", lambda j: j["parts"].append(j["parts"][1])), "a ticket less": in_file("complete.json", lambda j: j["parts"].pop(1)), "another version": in_file("complete.json", lambda j: j.update(version=2)), "something else": in_file("complete.json", lambda j: j.update(format="zip")),
+        "other words in a report": in_file(here_, lambda j: j.update(report=j["report"].replace("Größe", "Small"))), "a report of another kind": in_file(here_, lambda j: j.update(kind="feedback")), "another owner who is nobody": in_file(here_, lambda j: j.update(owner=10 ** 9)), "a state that is none": in_file(here_, lambda j: j.update(state="gone")), "a time without end": in_file(here_, lambda j: j.update(received="infinity")), "a time in words": in_file(here_, lambda j: j.update(changed="now")), "a message with a zero byte": in_file(here_, lambda j: j["messages"][0].update(text="a\0b")), "a very long message": in_file(here_, lambda j: j["messages"][0].update(text="x" * 8001)), "a message for another ticket's number": in_file(here_, lambda j: j.update(id=T + 1)), "SQL as a number": in_file(here_, lambda j: j.update(turn="1; drop table people")),
+        "a role that is none": in_file("people.json", lambda j: j[-1].update(role="king")), "two forms without sign-in": lambda d: (in_file("people.json", lambda j: j.append({**j[-1], "id": 10 ** 6, "subject": "x", "role": "outside"}))(d), in_file("complete.json", lambda j: j.update(people=j["people"] + 1))(d)), "a number that is not right": in_file("complete.json", lambda j: j.update(files=j["files"] + 1)), "a person twice": in_file("people.json", lambda j: j.append(j[-1])), "no list of people": lambda d: (d / "people.json").write_text("{}"), "very deep": lambda d: (d / here_).write_text("[" * 100000)}
+    for k, f in tricks.items(): bad(k, f)
+    bad("a change without a new checksum", in_file(here_, lambda j: j["messages"][0].update(text="Something else")), seal=False); ok("a changed or made-up folder brings back nothing at all [39]", not let, let or len(tricks) + 1)
+    r = do("import", none, box); ok("and the honest one still works after all that", r.returncode == 0, r.stderr.strip()); base.sql("drop database none", base="postgres")
+
+    # An older backup, a deletion after it, and the restore.
+    kept_file = home / "backup"; env = {**os.environ, "PGPASSWORD": base.words["support_owner"]}; pg = lambda tool, *a: subprocess.run([str(x) for x in (BINS / tool, "-h", "127.0.0.1", "-p", base.port, "-U", "support_owner", *a)], capture_output=True, env=env)
+    code_of = lambda: base.sql(f"insert into tickets (owner, request, kind, title, digest, report, code) select id, gen_random_uuid(), 'help-request', 'x', '{'a' * 64}', '', '{secrets.token_hex(32)}' from people where role = 'outside' returning id"); K = int(code_of()); sent, going = [], threading.Event()
+    def busy():
+        w = Person(i, "busy")
+        while not going.is_set(): n = new(); st, x = s.ask("PUT", f"/v1/reports/{n}", report("while it is saved"), w); sent.append((time.monotonic(), n, st)); time.sleep(.02)
+    th = threading.Thread(target=busy); th.start(); time.sleep(.3); start = time.monotonic(); r = pg("pg_dump", "-Fc", "-d", "support", "-f", kept_file); going.set(); th.join(); ok("a backup is made while the server works", r.returncode == 0 and all(x[2] == 201 for x in sent[:59]), r.stderr.decode()[-200:])
+    plain = pg("pg_restore", "-f", "-", kept_file).stdout; key = pathlib.Path(where["files_key_file"]).read_bytes(); ok("a stolen backup has no picture that can be opened, and no key [33]", pic[30:200].hex().encode() not in plain and log.hex().encode() not in plain and key not in plain and b"while it is saved".hex().encode() in plain)
+    s.ask("DELETE", f"/v1/tickets/{T}/files", who=alex); s.ask("DELETE", f"/v1/desk/tickets/{K}/code", who=boss); base.sql("create database restored owner support_owner", base="postgres"); r = pg("pg_restore", "--exit-on-error", "-d", "restored", kept_file); back = at("restored")
+    ok("the backup comes back", r.returncode == 0, r.stderr.decode()[-300:]); wrong_key = at("restored", files_key_file=private(home / "wrong.key", b64(secrets.token_bytes(32)))); r = do("serve", wrong_key); ok("the wrong key is noticed at the start, not at the first picture", "does not open the files" in r.stderr and r.returncode == 1, r.stderr.strip()); at("restored")
+    old = Server(program, back, home / "log-restored"); ok("the restored server works, with every receipt from before the backup", old.ask("GET", f"/v1/tickets/{T}/files/1", who=alex) == (200, pic) and all(old.ask("GET", f"/v1/reports/{k}", who=w)[1] == x for k, (w, x, _) in kept.items()) and all(base.sql(f"select count(*) from tickets where request = '{n}'", base="restored") == "1" for at_, n, st in sent if at_ < start and st == 201), len(kept))
+    ok("a person who was blocked is still blocked, because Identity decides", (i.ended.add(alex.sub), old.ask("GET", "/v1/tickets", who=alex)[0], i.ended.discard(alex.sub))[1] == 401)
+    r = do("deletions", here); listed = home / "deletions"; listed.write_text(r.stdout); ok("what people deleted is listed, without a word of it", {f"files {T}", f"code {K}"} <= set(r.stdout.split("\n")) and re.fullmatch(r"((files|code) \d+\n)+", r.stdout) is not None, len(r.stdout.splitlines()))
+    r = do("delete-again", back, listed); ok("and deleted again in the restored one [34]", r.returncode == 0 and old.ask("GET", f"/v1/tickets/{T}/files/1", who=alex)[0] == 404 and base.sql(f"select code is null from tickets where id = {K}", base="restored") == "t" and base.sql("select count(*) from files where sha256 = '" + sha(pic) + "'", base="restored") == "0", (r.stdout + r.stderr).strip()); ok("doing it twice changes nothing", do("delete-again", back, listed).stdout == "deleted 0 again\n")
+    listed.write_text("files 1; drop\n"); ok("a list that is none is refused", do("delete-again", back, listed).returncode == 1 and do("delete-again", back, here).returncode == 1); r = do("keep", back); ok("the daily deleting works in the restored one", r.returncode == 0, (r.stdout + r.stderr).strip()); old.p.terminate(); old.p.wait(30)
+def told_people(box): return json.loads((box / "people.json").read_text())
 
 def long(v):
     if isinstance(v, dict): return v["repeat"] * v["times"] if "repeat" in v else {k: long(x) for k, x in v.items()}
@@ -212,8 +297,9 @@ def main(home):
     (home / "files.key").chmod(0o644); r = fails("serve", settings); (home / "files.key").chmod(0o600); ok("a key that others can read is refused [33]", "others can read" in r.stderr and r.returncode == 1)
     ok("the account that could rewrite the record is refused [32]", "could change the record" in fails("serve", settings, change={"database": {**where["database"], "server": where["database"]["owner"]}}).stderr)
     ok("an Identity without encryption elsewhere is refused", "https" in fails("serve", settings, change={"identity": {**where["identity"], "issuer": "http://identity.example"}}).stderr)
+    begin(home, program, settings, where, i, base); boss = Person(i, "boss", ALL + " " + DESK); run(program, "administrator", settings, boss.sub); ok("whoever has the server in hand can do it with a command too", base.sql("select count(*) from people where role = 'administrator'") == "1")
     s = Server(program, settings, home / "log"); alex, kim, sam, robin = (Person(i, n) for n in ("alex", "kim", "sam", "robin"))
-    boss = Person(i, "boss", ALL + " " + DESK); run(program, "administrator", settings, boss.sub); helper = Person(i, "helper", ALL + " " + DESK); robot = Person(i, "robot", "support.reports.create", "backup-worker", auth_time=None)
+    helper = Person(i, "helper", ALL + " " + DESK); robot = Person(i, "robot", "support.reports.create", "backup-worker", auth_time=None)
 
     # ---- who is asking (borders 1 and 4) ----
     places = [("GET", "/v1/tickets"), ("GET", "/v1/tickets/1"), ("GET", f"/v1/reports/{new()}"), ("PUT", f"/v1/reports/{new()}"), ("PUT", "/v1/files/" + "a" * 64), ("GET", "/v1/tickets/1/files/1"), ("DELETE", "/v1/tickets/1/files"), ("PUT", f"/v1/tickets/1/messages/{new()}"), ("PUT", "/v1/tickets/1/state"), ("GET", "/v1/desk/me"), ("GET", "/v1/desk/tickets"), ("GET", "/v1/desk/tickets/1"), ("PUT", "/v1/desk/tickets/1/state"), ("PUT", f"/v1/desk/tickets/1/notes/{new()}"), ("GET", "/v1/desk/people"), ("PUT", "/v1/desk/people/1"), ("GET", "/v1/desk/changes"), ("GET", "/v1/nothing")]
@@ -364,6 +450,7 @@ def main(home):
     th = threading.Thread(target=trouble); th.start()
     with ThreadPoolExecutor(12) as pool: list(pool.map(send, range(600)))
     th.join(); ok("600 reports survive a killed server and a killed database, with true receipts [30]", len(kept) == 600 and all(s.ask("GET", f"/v1/reports/{n}", who=w)[1] == r and r["sha256"] == sha(t) for n, (w, r, t) in kept.items()) and base.sql("select count(*) = count(distinct (owner, request)) from tickets") == "t")
+    carried(home, base, program, where, i, s, (alex, boss), kept)
     i.published = [i.other]; i.key = i.other; fresh = Person(i, "fresh"); time.sleep(31); ok("new keys of Identity are noticed", s.ask("GET", "/v1/tickets", who=fresh)[0] == 200); ok("and old ones are worth nothing any more", s.ask("GET", "/v1/tickets", who=good)[0] == 401)
     print(f"      Memory of the server: {s.memory('VmHWM'):.0f} MB at most, {s.memory('VmRSS'):.0f} MB now.")
     s.p.terminate(); end = s.p.wait(30); s.log.flush(); text = (home / "log").read_text(); ok("it stops in order when it is asked to", end == 0 and s.p.stdout.read() == "ended\n")
