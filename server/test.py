@@ -134,10 +134,10 @@ class Server:
         except ValueError: return r.status, data
     def memory(self, what): return int(next(l for l in pathlib.Path(f"/proc/{self.p.pid}/status").read_text().splitlines() if l.startswith(what)).split()[1]) / 1024
 
-def begin(home, program, settings, where, i, base):
+def begin(home, program, where, i, base):
     """A new server: only whoever has it in hand becomes its first administrator [43]."""
-    settings.write_text(json.dumps({**where, "address": "0.0.0.0", "plain": True})); log = open(home / "log-setup", "w+")
-    p = subprocess.Popen([program, "serve", settings], stdout=subprocess.PIPE, stderr=log, text=True, env=TIDY); settings.write_text(json.dumps(where))
+    first = home / "first.json"; first.write_text(json.dumps({**where, "address": "0.0.0.0", "plain": True})); log = open(home / "log-setup", "w+")
+    p = subprocess.Popen([program, "serve", first], stdout=subprocess.PIPE, stderr=log, text=True, env=TIDY)
     port, code = int(p.stdout.readline().split()[2]), p.stdout.readline().removeprefix("setup code ").strip(); s = Server.__new__(Server); s.port = port
     here = [l.split()[1].split(":")[0] for l in pathlib.Path("/proc/net/tcp").read_text().splitlines()[1:] if l.split()[3] == "0A" and int(l.split()[1].split(":")[1], 16) == port]
     ok("a new server can be reached from its own computer only, whatever the settings say [43]", here == ["0100007F"], here); ok("the setup code is long and new", re.fullmatch(r"([2-9A-HJ-NP-Z]{4} ){3}[2-9A-HJ-NP-Z]{4}", code) is not None)
@@ -302,7 +302,7 @@ def main(home):
     (home / "files.key").chmod(0o644); r = fails("serve", settings); (home / "files.key").chmod(0o600); ok("a key that others can read is refused [33]", "others can read" in r.stderr and r.returncode == 1)
     ok("the account that could rewrite the record is refused [32]", "could change the record" in fails("serve", settings, change={"database": {**where["database"], "server": where["database"]["owner"]}}).stderr)
     ok("an Identity without encryption elsewhere is refused", "https" in fails("serve", settings, change={"identity": {**where["identity"], "issuer": "http://identity.example"}}).stderr)
-    begin(home, program, settings, where, i, base); boss = Person(i, "boss", ALL + " " + DESK); run(program, "administrator", settings, boss.sub); ok("whoever has the server in hand can do it with a command too", base.sql("select count(*) from people where role = 'administrator'") == "1")
+    begin(home, program, where, i, base); boss = Person(i, "boss", ALL + " " + DESK); run(program, "administrator", settings, boss.sub); ok("whoever has the server in hand can do it with a command too", base.sql("select count(*) from people where role = 'administrator'") == "1")
     s = Server(program, settings, home / "log"); alex, kim, sam, robin = (Person(i, n) for n in ("alex", "kim", "sam", "robin"))
     helper = Person(i, "helper", ALL + " " + DESK); robot = Person(i, "robot", "support.reports.create", "backup-worker", auth_time=None)
 

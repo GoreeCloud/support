@@ -117,7 +117,7 @@ It is off until an administrator turns it on.
 | 40 | Too many requests stop everything | Limits for each person, device, service and address. A crash loop in one app counts as one ticket and cannot hide other people's reports | A burst of 1,000 reports, and one app that crashes without end | S1, S4 |
 | 45 | Somebody opens the form to strangers, lets everybody report, or shortens how long things are kept | Only an administrator who has just signed in can. All choices are sent together with the version that was seen, and each change stands in the record with old and new | **Done in the server's test.** Everybody else tries. Six at the same moment, and choices that make no sense | S1 |
 | 46 | Words are deleted that should have stayed, or stay although somebody wanted them gone | Only an administrator can ask for it, for a closed ticket. It happens at the next daily run, can be taken back until then, and ends when somebody writes again. The server's own database account can't delete words | **Done in the server's test.** Ask, take back, write again, and search every table afterwards. Restore an older backup and do it again | S1 |
-| 47 | A stranger fills the log, or hides something in it, with broken requests | What the sender did wrong is answered with a no, and is not written down as trouble | **Done in the server's test.** Half a request at three addresses leaves no line | S1 |
+| 47 | A stranger fills the log, or hides something in it, with broken requests | What the sender did wrong is answered with a no, and is not written down as trouble. **Left:** Codi's web library writes one line for each request that comes from another website or asks for another name | Half a request at three addresses leaves no line, **done in the server's test.** The same for the other two | S1 |
 
 ### Building and separate installations (borders 9 and 10)
 
@@ -148,4 +148,4 @@ With every new border, kind of file, role, connected service or right for an AI.
 | Status | Plan; nothing built |
 | Internal document revision | rev.7 |
 | External document version | 1.0.0 |
-| Last edited | 2027-01-02T00:55:52+00:00 |
+| Last edited | 2027-01-02T02:03:47+00:00 |
