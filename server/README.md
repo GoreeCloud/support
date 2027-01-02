@@ -9,12 +9,13 @@ The core of the server, in [Codi](https://github.com/GoreeCloud/codi) with Postg
 | [`report.codi`](report.codi) | Reads a report in the [shared format](https://github.com/GoreeCloud/gc-ui/blob/main/docs/UNIVERSAL_SUPPORT.md#report-format-version-3), to the last byte |
 | [`picture.codi`](picture.codi) | Looks into every file, and refuses what is more than a picture or plain text |
 | [`signin.codi`](signin.codi) | Asks Identity who somebody is, by its [rules for services](https://github.com/GoreeCloud/identity/blob/main/docs/SERVICE-ACCESS-TOKENS.md) |
-| [`store.codi`](store.codi), [`tables-1.sql`](tables-1.sql), [`tables-2.sql`](tables-2.sql), [`tables-3.sql`](tables-3.sql) | Everything that is kept, and the one rule about who sees it |
+| [`store.codi`](store.codi), [`tables-1.sql`](tables-1.sql), [`tables-2.sql`](tables-2.sql), [`tables-3.sql`](tables-3.sql), [`tables-4.sql`](tables-4.sql) | Everything that is kept, and the one rule about who sees it |
 | [`carry.codi`](carry.codi), [`export.txt`](export.txt) | Takes everything out into a folder, and brings it back |
 | [`web.codi`](web.codi) | The addresses, and the permission that each one needs |
 | [`main.codi`](main.codi) | Settings and start |
-| [`test.py`](test.py) | More than 170 checks of what has to work and what has to be refused |
+| [`test.py`](test.py) | More than 210 checks of what has to work and what has to be refused |
 | [`powercut.py`](powercut.py) | Cuts the power of a played disk again and again, and looks whether every receipt was true |
+| [`storm.py`](storm.py) | Random, damaged and senseless requests from everybody at once, for minutes or hours. Marked words must never reach the wrong person, and every receipt has to stay true |
 | [`speed.py`](speed.py) | Thousands of made-up reports: is each one there, how long does it take, and how much memory |
 | [`examples.json`](examples.json) | The [examples](https://github.com/GoreeCloud/gc-ui/blob/ed63fb2e6a0c7cccdc473877f8c500332eb347eb/lab/support/examples.json) of the shared format, unchanged, from GoreeCloud UI (MIT) |
 
@@ -31,6 +32,7 @@ All start with `/v1`, speak JSON and need `Authorization: Bearer` with an access
 | `GET /tickets/N/files/PLACE`, `DELETE /tickets/N/files` | One file, or delete all of them |
 | `PUT /tickets/N/messages/REQUEST` | Writes something: `{"text": "…"}` |
 | `PUT /tickets/N/state` | Takes it back, or says whether a fix works: `{"turn": 4, "state": "closed", "reason": "fixed"}` |
+| `GET /me` | Whether this person may report right now: `{"may_report": true}` |
 
 | For the desk, below `/desk` | |
 | --- | --- |
@@ -38,8 +40,11 @@ All start with `/v1`, speak JSON and need `Authorization: Bearer` with an access
 | `PUT /tickets/N/messages/REQUEST`, `PUT /tickets/N/notes/REQUEST`, `PUT /tickets/N/state` | Answers, notes and states |
 | `DELETE /tickets/N/code` | Ends the private code of a message from the form without sign-in |
 | `GET /people`, `PUT /people/ID`, `GET /changes` | For the administrator: who helps with which products, and the record of changes |
+| `GET /choices`, `PUT /choices` | For the administrator: the choices below, all of them at once |
+| `PUT /people/ID/reports` | For the administrator: `{"may": true}` chooses somebody who may report |
+| `PUT /tickets/N/deletion` | For the administrator: `{"turn": 4, "delete": true}` has the words of a closed ticket deleted at the next `support keep`. Until then, `false` takes it back, and so does whoever opens the ticket again |
 
-| Without sign-in, below `/outside`. Off until `"outside": true` stands in the settings | |
+| Without sign-in, below `/outside`. Off until an administrator turns it on | |
 | --- | --- |
 | `PUT /messages/REQUEST` | Sends `{"name": "…", "text": "…"}`, the name only if somebody likes. The answer is a private code |
 | `GET /answer` | The conversation, with the code in the header `X-Support-Code` |
@@ -48,6 +53,19 @@ All start with `/v1`, speak JSON and need `Authorization: Bearer` with an access
 **Such a message never proves who wrote it.** The desk gets `outside: true` and the written name apart from real senders, and has to show that. Nobody's sign-in may be changed because of it alone. The form never looks at an account, takes no files, and has limits for each address and for everybody together. A code ends 30 days after the ticket is closed.
 
 Lists come in parts of 100. `?after=` with the last number gives the next part. `turn` counts the changes of a ticket: if somebody else was faster, nothing is overwritten.
+
+## Choices
+
+An administrator who has just signed in can change them at any time. They count at once, and each change stands in the record.
+
+| Name | Possible | At first |
+| --- | --- | --- |
+| `who` may report | `everyone` with an account, or only `chosen` people | `everyone` |
+| `outside`, the form without sign-in | `true`, `false` | `false` |
+| `evidence_days`, for pictures and logs of a closed ticket | 7, 30 or 90 | 30 |
+| `words_days`, for its conversation | 183, 365, or `null`: until an administrator deletes it | 365 |
+
+Somebody who may not report can still read and answer their old tickets. Helpers, administrators and programs are not affected. When the form is turned off, its private codes rest until it is on again.
 
 ## A new server
 
@@ -85,13 +103,13 @@ One JSON file. Every key and password stands in a file of its own that only the 
     "server": {"name": "support_server", "password_file": "/etc/support/server.password"},
     "keeper": {"name": "support_keeper", "password_file": "/etc/support/keeper.password"}
   },
-  "keep_days": {"evidence": 30, "conversations": 365, "addresses": 30}
+  "keep_days": {"addresses": 30}
 }
 ```
 
 - `support prepare SETTINGS` makes the tables with the owner's account. `support administrator SETTINGS SUBJECT` makes the first administrator, by the name that Identity gives. `support serve SETTINGS` starts the server, with an account that cannot change the record of changes. It refuses to start with a stronger one.
 - `support export SETTINGS FOLDER`, `support import SETTINGS FOLDER`, `support deletions SETTINGS` and `support delete-again SETTINGS FILE` belong to [backup, restore and export](../docs/BACKUP.md).
-- `support keep SETTINGS` deletes what has been kept long enough. Start it once a day. It counts from the day a ticket was closed: pictures and logs go first, and later every word of the conversation. The number, the state and the checksum stay, so a receipt is still true. Network addresses leave the record of changes, and the record itself stays. It has a database account of its own, which can do this and nothing else.
+- `support keep SETTINGS` deletes what has been kept long enough. Start it once a day. It counts from the day a ticket was closed, and for as long as was [chosen](#choices): pictures and logs go first, and later every word of the conversation. What an administrator wanted deleted goes too. The number, the state and the checksum stay, so a receipt is still true. Network addresses leave the record of changes, and the record itself stays. It has a database account of its own, which can do this and nothing else.
 - `proxy` is only for a server that nobody can reach except the program in front of it.
 - **Set these in its environment:** `MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=1048576 MALLOC_MMAP_THRESHOLD_=262144`. Without them it needed 260 MB after many large pictures. With them it was 48 MB at most, and 17 MB afterwards.
 
@@ -101,6 +119,7 @@ One JSON file. Every key and password stands in a file of its own that only the 
 codi build server/main.codi -o support
 python3 server/test.py path/to/codi
 sudo python3 server/powercut.py path/to/codi
+python3 server/storm.py ./support 10
 python3 server/speed.py ./support
 ```
 
@@ -121,13 +140,13 @@ The server needed 20 MB of memory at most, and PostgreSQL about 190 MB. Identity
 ## Not there yet
 
 - A test with real people and a real Identity on a server.
-- Search, joining tickets, and the choices of the setup: they stand in the settings for now.
-- A power cut on a real computer, and hours of random input.
+- Search, and joining tickets.
+- A power cut on a real computer, and hours of random requests on the finished version.
 - Pages of other apps can't call it from a browser yet.
 
 | Document control | Value |
 | --- | --- |
 | Status | In development |
-| Internal document revision | rev.5 |
+| Internal document revision | rev.6 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T15:04:33+00:00 |
+| Last edited | 2027-01-02T00:55:52+00:00 |

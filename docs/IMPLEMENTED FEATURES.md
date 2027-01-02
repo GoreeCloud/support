@@ -1,11 +1,11 @@
 # Implemented features
 
-**Nothing can be used yet.** As of December 27, 2026 there is no app, release or deployment of Support. The core of the server is in development.
+**Nothing can be used yet.** As of January 1, 2027 there is no app, release or deployment of Support. The core of the server is in development.
 
 | Exists | Evidence |
 | --- | --- |
 | Public repository with documents and the proof | [GoreeCloud/support](https://github.com/GoreeCloud/support) |
-| Core of the server: reports with files, receipts, tickets, messages, notes, helpers, the record of changes, deleting in time, export and import, and setup with a one-time code. Tested on Linux with PostgreSQL 16 and 18, and with the real Identity in throwaway realms | [What it does and what is missing](../server/README.md) |
+| Core of the server: reports with files, receipts, tickets, messages, notes, helpers, the record of changes, deleting in time, export and import, setup with a one-time code, and the choices of the administrator: who may report, the form without sign-in, how long things are kept, and deleting a conversation. Tested on Linux with PostgreSQL 16 and 18, and with the real Identity in throwaway realms | [What it does and what is missing](../server/README.md) |
 | Backup, restore and power cuts, on a test computer with made-up reports | [How it works](BACKUP.md) |
 | Proof that Codi can carry the server. It is not part of the product | [What it shows and what not](../proof/README.md) |
 
@@ -16,6 +16,6 @@ An entry is added only with the exact version, the platform it was tested on, th
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.6 |
+| Internal document revision | rev.7 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T14:27:02+00:00 |
+| Last edited | 2027-01-02T00:55:52+00:00 |

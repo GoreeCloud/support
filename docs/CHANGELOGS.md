@@ -1,5 +1,13 @@
 # Changelogs
 
+## January 1, 2027 — choices, and a storm
+- An administrator chooses who may report, whether the form without sign-in is on, and how long pictures and conversations are kept. The choices are in the database, count at once and stand in the record of changes. **They no longer stand in the settings file,** and the server refuses to start while they do.
+- An administrator can have the words of a closed ticket deleted. It happens at the next daily run and can be taken back until then.
+- An export carries the choices. One from before gets the first ones.
+- [`storm.py`](../server/storm.py) sends random and damaged requests to the running server. In its first minute it found two faults, both repaired: a request that broke off in the middle was answered with "try again later" and filled the log, and so was a question for a state with a zero byte in it.
+- One hour of it brought no wrong answer, and each of 31,222 receipts was true. The server used 27 MB after five minutes and 52 MB at the end, so a longer run has to show whether that stops.
+- Repaired in the test: it changed a settings file while the server was reading it, and then sometimes failed for no reason.
+
 ## December 27, 2026 — take it out, bring it back
 - `support export` writes everything into a folder that people and programs can read, and `support import` brings it back with the same numbers and receipts. A folder that somebody changed is refused as a whole.
 - [Backup and restore](BACKUP.md) are described and tested. What people deleted after a backup can be deleted again in the restored server. A wrong key for files is noticed at the start.
@@ -50,6 +58,6 @@ No version was ever released.
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.10 |
+| Internal document revision | rev.11 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T14:27:02+00:00 |
+| Last edited | 2027-01-02T02:03:47+00:00 |

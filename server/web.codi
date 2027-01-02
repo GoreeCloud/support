@@ -18,7 +18,7 @@ const DESK_WRITE = "support.desk.write"
 const LARGEST = 10000000
 const FILES_AT_ONCE = 2
 
-pub struct Site { pub db: postgres.Database, pub identity: signin.Identity, pub at: store.Place, pub files: tasks.Shared[Int], pub proxy: Bool, pub outside: Bool, pub guard: guesses.Guard }
+pub struct Site { pub db: postgres.Database, pub identity: signin.Identity, pub at: store.Place, pub files: tasks.Shared[Int], pub proxy: Bool, pub guard: guesses.Guard }
 
 fn told(status: Int, j: json.Json) -> http.Response = http.json(j).with_status(status).with_header("Cache-Control", "no-store").with_header("X-Content-Type-Options", "nosniff")
 fn no(status: Int, why: Text) -> http.Response = told(status, json.Json.Object([json.field("error", json.Json.Text(why))]))
@@ -43,9 +43,9 @@ pub fn answer(s: Site, x: http.Call, trouble: fn(Text)) -> ! uses net.connect, c
     let p = r.path.split("/")
     if p.len < 3 or p[1] != "v1" { return x.answer(nothing()) }
     if p[2] == "outside" {
-        if not s.outside { return x.answer(nothing()) }
         let a = outside_act(s, x, p) catch why {
             if not tasks.wanted() { fail why }
+            if why == BROKEN { return x.answer(broken()) }
             trouble("{r.method} outside: {why}")
             later("try again later")
         }
@@ -64,6 +64,7 @@ pub fn answer(s: Site, x: http.Call, trouble: fn(Text)) -> ! uses net.connect, c
         // A file that breaks off in the middle has to look like that.
         if why == CUT { fail why }
         if not tasks.wanted() { fail why }
+        if why == BROKEN { return x.answer(broken()) }
         trouble("{r.method} {if ["tickets", "reports", "files", "desk"].contains(p[2]) { p[2] } else { "-" }}: {why}")
         Option.Some(later("try again later"))
     }
@@ -73,6 +74,7 @@ pub fn answer(s: Site, x: http.Call, trouble: fn(Text)) -> ! uses net.connect, c
 pub fn first(s: Site, x: http.Call, sum: Text, until: Int, done: tasks.Shared[Bool], trouble: fn(Text)) -> ! uses net.connect, clock, random {
     let a = first_act(s, x, sum, until, done, trouble) catch why {
         if not tasks.wanted() { fail why }
+        if why == BROKEN { return x.answer(broken()) }
         trouble("setup: {why}")
         later("try again later")
     }
@@ -106,6 +108,9 @@ fn first_act(s: Site, x: http.Call, sum: Text, until: Int, done: tasks.Shared[Bo
     return told(200, json.Json.Object([json.field("role", json.Json.Text("administrator"))]))
 }
 const CUT = "a file could not be sent to its end"
+// Whoever sends half a request did that themselves. It is no trouble of this server, and nobody can fill the log with it.
+const BROKEN = "a request did not arrive as a whole"
+fn broken() -> http.Response = no(400, "this request did not arrive as a whole")
 fn later(why: Text) -> http.Response = no(503, why).with_header("Retry-After", "10")
 fn lacks(scope: Text) -> http.Response = no(403, "this app has no permission for this").with_header("WWW-Authenticate", "Bearer error=\"insufficient_scope\", scope=\"{scope}\"")
 
@@ -150,6 +155,8 @@ fn asked(s: Site, x: http.Call, c: signin.Caller, p: List[Text]) -> http.Respons
         if get { return outcome(try store.asked(s.db, s.at, me, p[3])) }
         if r.method == "PUT" { return match try body(x, report.MOST_BYTES) { Some(b) => outcome(try store.submit(s.db, s.at, me, p[3], b)), None => no(413, "the report is too long") } }
     }
+    // So that an app can say it before somebody has written a long text.
+    if p.len == 3 and p[2] == "me" and get { return told(200, json.Json.Object([json.field("may_report", json.Json.Bool(try me.may_report(s.db)))])) }
     if p[2] != "tickets" { return nothing() }
     if p.len == 3 and get { return told(200, try store.own(s.db, me, after)) }
     let n = if p.len > 3 { number(p[3]) } else { 0 }
@@ -166,6 +173,8 @@ fn outside_act(s: Site, x: http.Call, p: List[Text]) -> http.Response! uses cloc
     let r = x.request
     let put = r.method == "PUT"
     let here = from(s, r)
+    // Off at first. When it is turned off again, the codes rest too, until it is back on.
+    if not (try store.choices(s.db)).outside { return nothing() }
     if p.len == 5 and p[3] == "messages" and put {
         if not report.is_request(p[4]) { return no(400, "this is not a request number") }
         let j = match try parsed(x) { Some(j) => j, None => return no(400, "this is not understood") }
@@ -198,21 +207,33 @@ fn desk_act(s: Site, x: http.Call, c: signin.Caller, me: store.Me, p: List[Text]
     let what = if p.len > 3 { p[3] } else { "" }
     if p.len == 4 and get {
         if what == "me" { return told(200, json.Json.Object([json.field("role", json.Json.Text(me.role))])) }
-        if what == "tickets" { return told(200, try store.queue(s.db, me, r.param("state"), after)) }
+        if what == "tickets" {
+            let state = r.param("state")
+            if not state.map(store.is_state).otherwise(true) { return no(400, "this state is not known") }
+            return told(200, try store.queue(s.db, me, state, after))
+        }
+        if what == "choices" { return outcome(try store.read_by(s.db, me)) }
         if what == "people" { return outcome(try store.people(s.db, me, after)) }
         if what == "changes" { return outcome(try store.changes(s.db, me, after)) }
     }
+    let since = time.now().ns / time.SECOND - c.at
+    if p.len == 4 and what == "choices" and put {
+        let j = match try parsed(x) { Some(j) => j, None => return no(400, "this is not understood") }
+        return outcome(try store.choose(s.db, me, since, store.read_choices(j) catch why { return no(400, why) }))
+    }
     let n = if p.len > 4 { number(p[4]) } else { 0 }
     if n < 1 { return nothing() }
+    if what == "people" and p.len == 6 and p[5] == "reports" and put { return match try yes_or_no(x, "may") { Some(v) => outcome(try store.let_report(s.db, me, since, n, v.yes)), None => no(400, "this is not understood") } }
     if what == "people" and p.len == 5 and put {
         let j = match try parsed(x) { Some(j) => j, None => return no(400, "this is not understood") }
         var products: List[Text] = []
         match j.get("products").otherwise(json.Json.List([])) { List(l) => { for e in l { match e { Text(t) => products.push(t), _ => return no(400, "this is not understood") } } }, _ => return no(400, "this is not understood") }
-        return outcome(try store.appoint(s.db, me, time.now().ns / time.SECOND - c.at, n, report.text_in(j, "role").otherwise(""), products))
+        return outcome(try store.appoint(s.db, me, since, n, report.text_in(j, "role").otherwise(""), products))
     }
     if what != "tickets" { return nothing() }
     if p.len == 5 and get { return outcome(try store.desk_one(s.db, me, n)) }
     if p.len == 6 and p[5] == "state" and put { return match try wish(x) { Some(w) => outcome(try store.desk_state(s.db, me, n, w.turn, w.state, w.reason)), None => no(400, "this is not understood") } }
+    if p.len == 6 and p[5] == "deletion" and put { return match try yes_or_no(x, "delete") { Some(v) => outcome(try store.ask_deletion(s.db, me, since, n, v.turn, v.yes)), None => no(400, "this is not understood") } }
     if p.len == 6 and p[5] == "code" and r.method == "DELETE" { return outcome(try store.end_code(s.db, me, n)) }
     if p.len == 7 and p[5] == "messages" and put { return written(x, p[6], fn(t) = store.reply(s.db, me, n, p[6], t)) }
     if p.len == 7 and p[5] == "notes" and put { return written(x, p[6], fn(t) = store.jot(s.db, me, n, p[6], t)) }
@@ -227,7 +248,7 @@ fn number(t: Text) -> Int {
 }
 fn body(x: http.Call, most: Int) -> Text?! uses clock {
     match x.size { Some(n) => if n > most { return Option.None }, None => return Option.None }
-    return Option.Some(try x.body(most))
+    return Option.Some(x.body(most) catch why { fail if tasks.wanted() { BROKEN } else { why } })
 }
 fn parsed(x: http.Call) -> json.Json?! uses clock {
     let b = match try body(x, 65536) { Some(b) => b, None => return Option.None }
@@ -238,6 +259,11 @@ struct Wish { turn: Int, state: Text, reason: Text? }
 fn wish(x: http.Call) -> Wish?! uses clock {
     let j = match try parsed(x) { Some(j) => j, None => return Option.None }
     return Option.Some(Wish { turn: report.number_in(j, "turn"), state: report.text_in(j, "state").otherwise(""), reason: report.text_in(j, "reason") })
+}
+struct Said { yes: Bool, turn: Int }
+fn yes_or_no(x: http.Call, name: Text) -> Said?! uses clock {
+    let j = match try parsed(x) { Some(j) => j, None => return Option.None }
+    return match j.get(name).otherwise(json.Json.Null) { Bool(b) => Option.Some(Said { yes: b, turn: report.number_in(j, "turn") }), _ => Option.None }
 }
 fn written(x: http.Call, request: Text, keep: fn(Text) -> store.Outcome!) -> http.Response! uses clock {
     if not report.is_request(request) { return no(400, "this is not a request number") }
@@ -252,6 +278,7 @@ fn keep(s: Site, x: http.Call, me: store.Me, sum: Text) -> http.Response! uses c
     if not report.is_sum(sum) { return no(400, "this is not a checksum") }
     let mime = x.request.header("content-type").otherwise("")
     let most = if mime == "text/plain" { 100000 } else { LARGEST }
+    if not try me.may_report(s.db) { return no(403, store.NOT_CHOSEN) }
     if not try turn(s) { return later("too many files at once") }
     let done = tasks.alone(fn() -> http.Response! = match try body(x, most) { Some(b) => outcome(try store.keep_file(s.db, s.at, me, sum, mime, b)), None => no(413, "this file is too big") }) catch why {
         let left = try s.files.change(fn(n) = n - 1)
