@@ -484,7 +484,7 @@ def main(home):
     strange = ["198.51.236.nt-Type: applicatContent-Length: 11", "198.51d-For: 198.51.204.11m:v0R2", "a:b", ":::", "1.2.3.-4", "%", "x" * 300, "1.2.3.4, ", "::1.2.3.n"]; s.log.flush(); lines = len((home / "log").read_text().splitlines())
     ok("an address that is none gets an ordinary answer, and no line in the log", [see("ABCD EFGH JKLM NPQR", x)[0] in (404, 429) for x in strange] == [True] * len(strange) and len((home / "log").read_text().splitlines()) == lines)
     shared = {base.sql("select address from changes order by id desc limit 1") for x in strange if form(frm=x)[0] in (201, 429)}; ok("and nobody can look like somebody new with it", len(shared) == 1 and not shared & set(strange), shared)
-    base.sql("update changes set at = at - interval '61 minutes'"); gate = threading.Barrier(20); given_up = lambda: (time.sleep(1.2), int(base.sql("select xact_rollback from pg_stat_database where datname = 'support'")))[1]; before = given_up()
+    base.sql("update changes set at = at - interval '61 minutes'"); gate = threading.Barrier(20); given_up = lambda: (home / "base" / "log").read_text(errors="replace").count("could not serialize"); before = given_up()
     with ThreadPoolExecutor(20) as pool: res = list(pool.map(lambda n: (gate.wait(), form(frm=f"198.51.{n}.9")[0])[1], range(60)))
     ok("60 messages, 20 at a time, take turns, and none has to be done again", res == [201] * 60 and given_up() == before, (collections.Counter(res), given_up() - before)); choose(evidence_days=90)
 
