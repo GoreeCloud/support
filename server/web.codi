@@ -34,7 +34,41 @@ fn nothing() -> http.Response = no(404, "there is nothing here")
 fn from(s: Site, r: http.Request) -> Text {
     if not s.proxy { return r.from }
     let last = r.header("x-forwarded-for").otherwise("").split(",").last().otherwise("").trim()
-    return if last != "" and last.len <= 64 and report.is_clean(last, false) { last } else { r.from }
+    return if is_address(last) { last } else { r.from }
+}
+// Only a real one counts. Otherwise everybody could look like somebody new with each request, by writing anything there.
+pub fn is_address(t: Text) -> Bool {
+    if t.len > 45 { return false }
+    if not t.contains(":") { return is_old_address(t) }
+    let halves = t.split("::")
+    if halves.len > 2 { return false }
+    var groups = 0
+    for i in 0..halves.len {
+        var all: List[Text] = []
+        if halves[i] != "" or halves.len == 1 { all = halves[i].split(":") }
+        for k in 0..all.len {
+            // The last one can be written like one of the older kind, and stands for two.
+            if all[k].contains(".") and i == halves.len - 1 and k == all.len - 1 and is_old_address(all[k]) { groups += 2 } else {
+                if all[k].len < 1 or all[k].len > 4 or not only(all[k], "0123456789abcdefABCDEF") { return false }
+                groups += 1
+            }
+        }
+    }
+    return if halves.len == 2 { groups < 8 } else { groups == 8 }
+}
+fn is_old_address(t: Text) -> Bool {
+    let parts = t.split(".")
+    if parts.len != 4 { return false }
+    for p in parts { if p.len < 1 or p.len > 3 or not only(p, "0123456789") or p.len == 3 and p > "255" { return false } }
+    return true
+}
+fn only(t: Text, these: Text) -> Bool {
+    for i in 0..t.len { if not these.contains(t.slice(i, i + 1)) { return false } }
+    return true
+}
+test "only real addresses count" {
+    for t in ["1.2.3.4", "255.255.255.255", "0.0.0.0", "::", "::1", "2001:db8::1", "1:2:3:4:5:6:7:8", "::ffff:192.0.2.1", "1:2:3:4:5:6:192.0.2.1", "FE80::A"] { expect is_address(t) }
+    for t in ["", "a", "a:b", "1.2.3", "1.2.3.4.5", "256.1.1.1", "1.2.3.-4", "1.2.3.4:80", "[::1]", ":::", "1::2::3", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7::8", "12345::", "::g", "::1.2.3.n", "198.51.236.nt-Type: applicat", "::1%eth0", "1.2.3.4 ", ":1:2:3:4:5:6:7:8", "1.2.3.4::"] { expect not is_address(t) }
 }
 
 pub fn answer(s: Site, x: http.Call, trouble: fn(Text)) -> ! uses net.connect, clock, random {
