@@ -20,6 +20,7 @@ NASTY = ["", " ", "0", "-1", "1", "2", "01", "+1", "1e3", "999999999999999", "92
 WORDS = ["", " ", "a", "fixed", "answered", "closed", "check", "looking", "waiting", "helper", "drive", "music", "\0", "a\0b", "\x7f", "\x1b[31m", "\u0085", "\u202e", "\ufeff", "\ud800", "\udfff", "🐞" * 9, "'; drop table people; --", "${x}", "{text}", "%s", "\\u0000", "<img src=x>", "é" * 8001, "x" * 8000, "x" * 8001, "1970-01-01", "00000000-0000-0000-0000-000000000000"]
 VALUES = [None, True, False, 0, 1, -1, 2, 3, 30, 365, 2 ** 53, 2 ** 63 - 1, 2 ** 63, -2 ** 63, 10 ** 40, 1.5, 1e308, [], {}, [[]], [None], {"a": 1}, ["drive"], ["drive"] * 3, ["a"] * 300]
 
+ADDRESSES = ["", ":", "::", ":::", "a:b", "::1", "1:2:3:4:5:6:7:8", "::ffff:1.2.3.4", "::1.2.3.n", "1.2.3.nt-Type: x", "[::1]:80", "1.2.3.4:5", "fe80::1%eth0", "-1.-1.-1.-1:", "1" * 60, "1.2.3.4, ", "99999::", "::g"]
 CHOICES = {"who": "everyone", "outside": True, "evidence_days": 30, "words_days": 365}
 class Storm:
     def __init__(self, s, i, base, settings):
@@ -93,7 +94,7 @@ class Storm:
     def one(self, r):
         method, path, body = self.honest(r); w = r.choice([None, self.boss, self.boss, self.helper, self.alex, self.robot, self.extra, r.choice(self.crowd), r.choice(self.crowd), r.choice(self.crowd)]); right, kind = True, "application/json"
         if path.startswith("/v1/outside"): w = None
-        head = [("Host", "127.0.0.1"), ("X-Forwarded-For", f"198.51.{r.randrange(256)}.{r.randrange(256)}")]
+        head = [("Host", "127.0.0.1"), ("X-Forwarded-For", f"198.51.{r.randrange(256)}.{r.randrange(256)}" if r.random() < .93 else r.choice(ADDRESSES) if r.random() < .5 else self.break_bytes(r, b"2001:db8::192.0.2.1").decode("latin-1").replace("\r", "").replace("\n", ""))]
         if r.random() < .5:  # Another path.
             p = path.split("/"); k = r.randrange(1, len(p)); how = r.random()
             if how < .6: p[k] = urllib.parse.quote(r.choice(NASTY), safe="%?#;/=&+*'\\\"" if r.random() < .5 else "%")
@@ -216,7 +217,7 @@ def main(home):
     t.ok("every receipt is still true", not lost and storm.kept, f"{len(storm.kept)} receipts, {len(lost)} lost"); [t.ok(k, base.sql(q) == "0") for k, q in NEVER.items()]
     now = base.sql(ROLES.format(storm.extra_id)); t.ok("nobody got another role", now == storm.roles, "" if now == storm.roles else set(now.split()) ^ set(storm.roles.split())); most = s.memory("VmHWM"); t.ok("it needed little memory", most < 150, f"{most:.0f} MB at most, {s.memory('VmRSS'):.0f} MB at the end")
     s.p.terminate(); t.ok("it stops in order", s.p.wait(60) == 0); s.log.flush(); text = (home / "log").read_text(); t.ok("the log holds no words and no tokens", not any(m in text for m in (*storm.marks.values(), "Storm", "Bearer", "eyJ")))
-    lines = collections.Counter(l[:160] for l in text.splitlines()); t.ok("nothing unexpected happened inside", not any("trouble" in l and not any(x in l for x in REFUSED) for l in lines), dict(lines.most_common(8)) or ""); base.stop()
+    lines = collections.Counter(l[:160] for l in text.splitlines()); t.ok("nothing unexpected happened inside", not any("trouble" in l and not any(x in l for x in REFUSED) for l in lines), dict(sorted(lines.items(), key=lambda l: (any(x in l[0] for x in REFUSED), -l[1]))[:8]) or ""); base.stop()
 
 if __name__ == "__main__":
     home = pathlib.Path(tempfile.mkdtemp(prefix="support-storm-")); os.chmod(home, 0o755)

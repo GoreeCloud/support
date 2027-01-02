@@ -1,5 +1,11 @@
 # Changelogs
 
+## January 2, 2027 — what five hours of storm found
+- 24 million random requests in five hours, with 237,335 receipts, all true, and nobody read what was not for them. Four answers were wrong, for two reasons, both repaired:
+  - Messages from the form without sign-in got in each other's way in the database, and two were told to try again later. Now they take turns. 960 messages, 32 at a time, had to be tried again 3,875 times before, and not once now.
+  - An address that is none, written by the program in front of the server, stopped the limit for wrong codes, and the answer was "Something went wrong". Now only real addresses count. The fault itself is in Codi's library.
+- **Open:** the server's memory grew to about 100 MB in those five hours. Signed-in requests are not the main reason.
+
 ## January 1, 2027 — choices, and a storm
 - An administrator chooses who may report, whether the form without sign-in is on, and how long pictures and conversations are kept. The choices are in the database, count at once and stand in the record of changes. **They no longer stand in the settings file,** and the server refuses to start while they do.
 - An administrator can have the words of a closed ticket deleted. It happens at the next daily run and can be taken back until then.
@@ -58,6 +64,6 @@ No version was ever released.
 | Document control | Value |
 | --- | --- |
 | Status | Planning |
-| Internal document revision | rev.11 |
+| Internal document revision | rev.12 |
 | External document version | 1.0.0 |
-| Last edited | 2027-01-02T02:03:47+00:00 |
+| Last edited | 2027-01-02T08:00:22+00:00 |

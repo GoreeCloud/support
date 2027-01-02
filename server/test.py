@@ -2,7 +2,7 @@
 """Tests the server: what has to work, and what has to be refused. The numbers in brackets are those of docs/THREAT-MODEL.md.
 Usage: server/test.py CODI. Everything is made up, runs on this computer only and is removed at the end. Identity is a stand-in here."""
 # SPDX-License-Identifier: AGPL-3.0-only
-import base64, hashlib, http.client, http.server, json, os, pathlib, random, re, secrets, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse, uuid, zlib
+import base64, collections, hashlib, http.client, http.server, json, os, pathlib, random, re, secrets, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.parse, uuid, zlib
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -481,7 +481,12 @@ def main(home):
         with socket.create_connection(("127.0.0.1", s.port), timeout=20) as c: c.sendall(b); c.shutdown(socket.SHUT_WR); return b"".join(iter(lambda: c.recv(65536), b""))
     s.log.flush(); lines = len((home / "log").read_text().splitlines()); res = [raw(f"PUT {p} HTTP/1.1\r\nHost: 127.0.0.1\r\n{h}Content-Type: image/png\r\nContent-Length: 500\r\n\r\n{{".encode())[:12] for p, h in ((f"/v1/outside/messages/{new()}", ""), (f"/v1/reports/{new()}", f"Authorization: Bearer {sam.token()}\r\n"), ("/v1/files/" + "a" * 64, f"Authorization: Bearer {boss.token()}\r\n"))]
     ok("half a request is the fault of its sender, and can't fill the log", res == [b"HTTP/1.1 400"] * 3 and len((home / "log").read_text().splitlines()) == lines, res); ok("a state that is none is refused, whatever it holds", [s.ask("GET", f"/v1/desk/tickets?state={x}", who=boss)[0] for x in ("gone", "", "a%00b", "%ff", "new'--")] == [400] * 5 and s.ask("GET", "/v1/desk/tickets?state=new", who=boss)[0] == 200)
-    choose(evidence_days=90)
+    strange = ["198.51.236.nt-Type: applicatContent-Length: 11", "198.51d-For: 198.51.204.11m:v0R2", "a:b", ":::", "1.2.3.-4", "%", "x" * 300, "1.2.3.4, ", "::1.2.3.n"]; s.log.flush(); lines = len((home / "log").read_text().splitlines())
+    ok("an address that is none gets an ordinary answer, and no line in the log", [see("ABCD EFGH JKLM NPQR", x)[0] in (404, 429) for x in strange] == [True] * len(strange) and len((home / "log").read_text().splitlines()) == lines)
+    shared = {base.sql("select address from changes order by id desc limit 1") for x in strange if form(frm=x)[0] in (201, 429)}; ok("and nobody can look like somebody new with it", len(shared) == 1 and not shared & set(strange), shared)
+    base.sql("update changes set at = at - interval '61 minutes'"); gate = threading.Barrier(20); given_up = lambda: (time.sleep(1.2), int(base.sql("select xact_rollback from pg_stat_database where datname = 'support'")))[1]; before = given_up()
+    with ThreadPoolExecutor(20) as pool: res = list(pool.map(lambda n: (gate.wait(), form(frm=f"198.51.{n}.9")[0])[1], range(60)))
+    ok("60 messages, 20 at a time, take turns, and none has to be done again", res == [201] * 60 and given_up() == before, (collections.Counter(res), given_up() - before)); choose(evidence_days=90)
 
     # ---- outages, and the end ----
     base.stop(); st = s.ask("PUT", f"/v1/reports/{(o := new())}", body, sam); base.start(); ok("without the database there is no receipt, and it says to come back", st[0] == 503 and "reference" not in st[1]); time.sleep(.5); ok("it goes on by itself", s.ask("PUT", f"/v1/reports/{o}", body, sam)[0] == 201)

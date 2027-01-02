@@ -551,7 +551,10 @@ pub fn outside(db: postgres.Database, address: Text, request: Text, name: Text?,
     let sum = code_sum(code)
     let shown = Outcome.New(json.Json.Object([json.field("code", json.Json.Text(in_groups(code)))]))
     return db.change(fn(t) -> Outcome! {
+        // They all belong to one entry, and are counted together. So they take turns, as the reports of one person do.
+        let turns = try t.run("set local transaction_isolation = 'read committed'")
         let me = try outsider(t, address)
+        let mine = try t.run("select 1 from people where id = {me.id} for no key update")
         match try t.first("select id, digest = {digest} and outside_name is not distinct from {name}::text and received > now() - interval '1 hour' and turn = 1 and not exists (select from messages where ticket = tickets.id) as same from tickets where owner = {me.id} and request = {request}::uuid") {
             // The answer got lost on its way. Only its sender knows this number, and gets a new code. The old one ends.
             Some(old) => {

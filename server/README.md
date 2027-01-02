@@ -13,7 +13,7 @@ The core of the server, in [Codi](https://github.com/GoreeCloud/codi) with Postg
 | [`carry.codi`](carry.codi), [`export.txt`](export.txt) | Takes everything out into a folder, and brings it back |
 | [`web.codi`](web.codi) | The addresses, and the permission that each one needs |
 | [`main.codi`](main.codi) | Settings and start |
-| [`test.py`](test.py) | More than 210 checks of what has to work and what has to be refused |
+| [`test.py`](test.py) | More than 220 checks of what has to work and what has to be refused |
 | [`powercut.py`](powercut.py) | Cuts the power of a played disk again and again, and looks whether every receipt was true |
 | [`storm.py`](storm.py) | Random, damaged and senseless requests from everybody at once, for minutes or hours. Marked words must never reach the wrong person, and every receipt has to stay true |
 | [`speed.py`](speed.py) | Thousands of made-up reports: is each one there, how long does it take, and how much memory |
@@ -110,7 +110,7 @@ One JSON file. Every key and password stands in a file of its own that only the 
 - `support prepare SETTINGS` makes the tables with the owner's account. `support administrator SETTINGS SUBJECT` makes the first administrator, by the name that Identity gives. `support serve SETTINGS` starts the server, with an account that cannot change the record of changes. It refuses to start with a stronger one.
 - `support export SETTINGS FOLDER`, `support import SETTINGS FOLDER`, `support deletions SETTINGS` and `support delete-again SETTINGS FILE` belong to [backup, restore and export](../docs/BACKUP.md).
 - `support keep SETTINGS` deletes what has been kept long enough. Start it once a day. It counts from the day a ticket was closed, and for as long as was [chosen](#choices): pictures and logs go first, and later every word of the conversation. What an administrator wanted deleted goes too. The number, the state and the checksum stay, so a receipt is still true. Network addresses leave the record of changes, and the record itself stays. It has a database account of its own, which can do this and nothing else.
-- `proxy` is only for a server that nobody can reach except the program in front of it.
+- `proxy` is only for a server that nobody can reach except the program in front of it. That program has to write one plain address at the end of `X-Forwarded-For`, without a port. Anything else there counts as the address of the program itself.
 - **Set these in its environment:** `MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=1048576 MALLOC_MMAP_THRESHOLD_=262144`. Without them it needed 260 MB after many large pictures. With them it was 48 MB at most, and 17 MB afterwards.
 
 ## Try it
@@ -141,12 +141,12 @@ The server needed 20 MB of memory at most, and PostgreSQL about 190 MB. Identity
 
 - A test with real people and a real Identity on a server.
 - Search, and joining tickets.
-- A power cut on a real computer, and hours of random requests on the finished version.
+- A power cut on a real computer, and a long storm after the repairs of January 2, 2027.
 - Pages of other apps can't call it from a browser yet.
 
 | Document control | Value |
 | --- | --- |
 | Status | In development |
-| Internal document revision | rev.6 |
+| Internal document revision | rev.7 |
 | External document version | 1.0.0 |
-| Last edited | 2027-01-02T00:55:52+00:00 |
+| Last edited | 2027-01-02T08:00:22+00:00 |
