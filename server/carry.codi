@@ -11,7 +11,8 @@ use std.postgres
 use std.sql
 
 const FORMAT = "goreecloud-support-export"
-const VERSION = 1
+// 1 had no choices. It is still understood, and gets the first ones.
+const VERSION = 2
 const TICKETS_AT_ONCE = 50
 const CHANGES_IN_A_FILE = 1000
 const LARGEST = 100000000
@@ -33,21 +34,22 @@ pub fn out(db: postgres.Database, at: store.Place, folder: Text) -> Count! uses 
         var c = Count { people: 0, tickets: 0, files: 0, changes: 0 }
         var list: List[json.Json] = []
         var people: List[json.Json] = []
-        for r in try t.rows("select id, issuer, subject, name, role, since, coalesce((select string_agg(product, ',' order by product) from helps where person = p.id), '') as products from people p order by id") {
+        for r in try t.rows("select id, issuer, subject, name, role, since, may_report, coalesce((select string_agg(product, ',' order by product) from helps where person = p.id), '') as products from people p order by id") {
             var one = try told(r, ["id"], ["issuer", "subject", "name", "role", "since"])
             one.push(json.field("products", json.texts((try r.text("products")).split(",").filter(fn(p) = p != ""))))
+            one.push(json.field("may_report", json.Json.Bool(try r.bool("may_report"))))
             people.push(json.Json.Object(one))
         }
         c.people = people.len
         list.push(try put(folder, "people.json", json.write(json.Json.List(people), 1)))
         var after = 0
         while true {
-            let rows = try t.rows("select t.id, t.owner, t.turn, t.request::text as request, t.kind, t.product, t.title, t.digest, t.state, t.reason, t.received, t.changed, t.emptied, t.outside_name, t.code, t.report, p.name, p.role from tickets t join people p on p.id = t.owner where t.id > {after} order by t.id limit {TICKETS_AT_ONCE}")
+            let rows = try t.rows("select t.id, t.owner, t.turn, t.request::text as request, t.kind, t.product, t.title, t.digest, t.state, t.reason, t.received, t.changed, t.emptied, t.delete_asked, t.outside_name, t.code, t.report, p.name, p.role from tickets t join people p on p.id = t.owner where t.id > {after} order by t.id limit {TICKETS_AT_ONCE}")
             if rows.len == 0 { break }
             for r in rows {
                 after = try r.int("id")
                 let words = try r.bytes("report")
-                var one = try told(r, ["id", "owner", "turn"], ["request", "kind", "product", "title", "digest", "state", "reason", "received", "changed", "emptied", "outside_name", "code"])
+                var one = try told(r, ["id", "owner", "turn"], ["request", "kind", "product", "title", "digest", "state", "reason", "received", "changed", "emptied", "delete_asked", "outside_name", "code"])
                 one.push(json.field("report", if words == "" { json.Json.Null } else { json.Json.Text(words) }))
                 var evidence: List[json.Json] = []
                 for e in try t.rows("select place, size, kind, mime, sha256, label, removed, file from evidence where ticket = {after} order by place") {
@@ -90,7 +92,7 @@ pub fn out(db: postgres.Database, at: store.Place, folder: Text) -> Count! uses 
             list.push(try put(folder, "changes/{after}.json", json.write(json.Json.List(part), 1)))
         }
         try files.replace("{folder}/README.md", ABOUT)
-        try files.replace("{folder}/complete.json", json.write(json.Json.Object([json.field("format", json.Json.Text(FORMAT)), json.field("version", json.Json.Number(VERSION)), json.field("support", json.Json.Text(at.id)),
+        try files.replace("{folder}/complete.json", json.write(json.Json.Object([json.field("format", json.Json.Text(FORMAT)), json.field("version", json.Json.Number(VERSION)), json.field("support", json.Json.Text(at.id)), json.field("choices", (try store.choices(t)).json()),
             json.field("people", json.Json.Number(c.people)), json.field("tickets", json.Json.Number(c.tickets)), json.field("files", json.Json.Number(c.files)), json.field("changes", json.Json.Number(c.changes)), json.field("parts", json.Json.List(list))]), 1))
         return c
     })
@@ -193,11 +195,14 @@ pub fn back(db: postgres.Database, at: store.Place, folder: Text) -> Count! uses
     if not try files.exists("{folder}/complete.json") { fail "this export is not complete: its last file is missing" }
     let all = json.parse((try files.read("{folder}/complete.json", LARGEST)).data) catch why { fail "complete.json: {why}" }
     if report.text_in(all, "format") != Option.Some(FORMAT) { fail "this is not an export of GoreeCloud Support" }
-    if report.number_in(all, "version") != VERSION { fail "this export belongs to another version" }
+    let version = report.number_in(all, "version")
+    if version != 1 and version != VERSION { fail "this export belongs to another version" }
+    let chosen: store.Choices? = if version == 1 { Option.None } else { Option.Some(store.read_choices(all.get("choices").otherwise(json.Json.Null)) catch why { fail "choices: {why}" }) }
     return db.change(fn(t) -> Count! {
         let alone = try t.run("lock table people, tickets, files, changes in access exclusive mode")
         if (try t.first("select 1 as x where exists (select from people where role <> 'outside') or exists (select from tickets) or exists (select from files)")).is_some() { fail "there is something in this Support already; an export comes back into an empty one only" }
         let gone = try t.run("delete from people")
+        match chosen { Some(x) => try store.bring_choices(t, x), None => {} }
         var c = Count { people: 0, tickets: 0, files: 0, changes: 0 }
         for p in try listed(all, "parts", 10000000) {
             let path = report.text_in(p, "path").otherwise("")
@@ -229,7 +234,8 @@ fn part(t: postgres.Database, at: store.Place, folder: Text, path: Text, n: Int,
     if path == "people.json" {
         for p in list {
             let id = try id_in(p, "id")
-            let done = try t.run("insert into people (id, issuer, subject, name, role, since) overriding system value values ({id}, {try need(p, "issuer", 500, true)}, {try need(p, "subject", 255, true)}, {try maybe(p, "name", 500, false)}, {try need(p, "role", 20, false)}, {try when(p, "since")}::timestamptz)")
+            let may = match p.get("may_report") { Some(v) => match v { Bool(b) => b, _ => fail "`may_report` is true or false" }, None => false }
+            let done = try t.run("insert into people (id, issuer, subject, name, role, since, may_report) overriding system value values ({id}, {try need(p, "issuer", 500, true)}, {try need(p, "subject", 255, true)}, {try maybe(p, "name", 500, false)}, {try need(p, "role", 20, false)}, {try when(p, "since")}::timestamptz, {may})")
             for h in try listed(p, "products", 200) {
                 let product = match h { Text(x) => x, _ => fail "a product has a name" }
                 if not report.is_name(product) { fail "a product has a name" }
@@ -269,7 +275,7 @@ fn ticket(t: postgres.Database, at: store.Place, folder: Text, n: Int, j: json.J
     }
     let code = try maybe(j, "code", 64, false)
     match code { Some(x) => if not report.is_sum(x) { fail "this is not the checksum of a code" }, None => {} }
-    let done = try t.run("insert into tickets (id, owner, request, kind, product, title, digest, report, state, reason, turn, received, changed, emptied, outside_name, code) overriding system value values ({n}, {owner}, {try request_in(j)}::uuid, {kind}, {product}, {title}, {digest}, {sql.bytes(words.otherwise(""))}, {try need(j, "state", 20, false)}, {try maybe(j, "reason", 40, false)}, {try id_in(j, "turn")}, {try when(j, "received")}::timestamptz, {try when(j, "changed")}::timestamptz, {emptied}::timestamptz, {try maybe(j, "outside_name", 80, false)}, {code})")
+    let done = try t.run("insert into tickets (id, owner, request, kind, product, title, digest, report, state, reason, turn, received, changed, emptied, delete_asked, outside_name, code) overriding system value values ({n}, {owner}, {try request_in(j)}::uuid, {kind}, {product}, {title}, {digest}, {sql.bytes(words.otherwise(""))}, {try need(j, "state", 20, false)}, {try maybe(j, "reason", 40, false)}, {try id_in(j, "turn")}, {try when(j, "received")}::timestamptz, {try when(j, "changed")}::timestamptz, {emptied}::timestamptz, {try maybe_when(j, "delete_asked")}::timestamptz, {try maybe(j, "outside_name", 80, false)}, {code})")
     for i in 0..evidence.len {
         let e = evidence[i]
         if report.number_in(e, "place") != i + 1 { fail "the files are not in order" }

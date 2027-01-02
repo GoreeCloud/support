@@ -25,9 +25,9 @@ It can run while the server works. Everything that had a receipt before it began
 1. Make the three database accounts and an empty database that belongs to the owner's account.
 2. `pg_restore --exit-on-error -h 127.0.0.1 -U support_owner -d support support.backup`
 3. Put the settings and keys back, and start the server. It refuses to start with a wrong key for files.
-4. **Delete again what people had deleted after this backup.** If the old database can still be read, or a newer backup exists, make a list there with `support deletions SETTINGS > list`. Then use it here: `support delete-again SETTINGS list`. The list holds numbers only.
+4. **Delete again what people had deleted after this backup.** If the old database can still be read, or a newer backup exists, make a list there with `support deletions SETTINGS > list`. Then use it here: `support delete-again SETTINGS list`. The list holds numbers, and why a ticket was closed.
 5. Start `support keep SETTINGS`, so that what is over by now goes too.
-6. Look in Support Desk at who helps with which products. Somebody who was a helper then is one again. Whoever is blocked at Identity stays out.
+6. Look in Support Desk at who helps with which products, who may report, and the choices. Somebody who was a helper then is one again, and a form that was on then is on again. Whoever is blocked at Identity stays out.
 
 A deletion stays in older backups until those are replaced. So don't keep them for longer than needed.
 
@@ -38,9 +38,9 @@ support export SETTINGS FOLDER
 support import SETTINGS FOLDER
 ```
 
-The export is a new folder with a page to read and a file for programs for each ticket, all pictures and logs, the people and the record of changes. It fits together, also while the server works. **Nothing in it is locked, and Support never deletes it.** Only the account that made it can open it.
+The export is a new folder with a page to read and a file for programs for each ticket, all pictures and logs, the people, the choices and the record of changes. It fits together, also while the server works. **Nothing in it is locked, and Support never deletes it.** Only the account that made it can open it.
 
-An import needs an empty database after `support prepare`. The numbers, times and receipts stay the same. It brings back all or nothing, and checks each part as if it were new, so a folder that somebody changed is refused.
+An import needs an empty database after `support prepare`. It brings the choices along, so look whether the form without sign-in should be on there. The numbers, times and receipts stay the same. It brings back all or nothing, and checks each part as if it were new, so a folder that somebody changed is refused.
 
 ## A power cut
 
@@ -51,6 +51,6 @@ This does not show what a real disk does that says "written" too early. PostgreS
 | Document control | Value |
 | --- | --- |
 | Status | In development |
-| Internal document revision | rev.1 |
+| Internal document revision | rev.2 |
 | External document version | 1.0.0 |
-| Last edited | 2026-12-27T14:27:02+00:00 |
+| Last edited | 2027-01-02T00:55:52+00:00 |

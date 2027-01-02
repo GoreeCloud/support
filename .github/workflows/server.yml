@@ -35,7 +35,10 @@ jobs:
       - run: PROOF_POSTGRES=/usr/lib/postgresql/18/bin python3 server/test.py build/codi/target/release/codi
       - name: Power cuts
         run: sudo PROOF_POSTGRES=/usr/lib/postgresql/18/bin python3 server/powercut.py build/codi/target/release/codi 20
-      - name: Speed and memory
+      - name: Random requests
         run: |
           build/codi/target/release/codi build server/main.codi -o build/support
+          PROOF_POSTGRES=/usr/lib/postgresql/18/bin python3 server/storm.py build/support 3
+      - name: Speed and memory
+        run: |
           PROOF_POSTGRES=/usr/lib/postgresql/18/bin python3 server/speed.py build/support 2000

@@ -28,6 +28,9 @@ fn main() -> ! uses io, net, clock, env, random, fs {
     let two = ["serve", "prepare", "keep", "deletions"]
     if not (a.len == 2 and two.contains(a[0]) or a.len == 3 and ["administrator", "export", "import", "delete-again"].contains(a[0])) { fail "usage: support serve|prepare|keep|deletions SETTINGS, support export|import SETTINGS FOLDER, support delete-again SETTINGS FILE, or support administrator SETTINGS SUBJECT" }
     let s = json.parse(try read_file(a[1])) catch why { fail "the settings are not valid JSON: {why}" }
+    // These stood here once. Whoever still has them would believe that they count.
+    if s.get("outside").is_some() { fail MOVED }
+    for n in ["evidence", "conversations"] { if s.get("keep_days").otherwise(json.Json.Null).get(n).is_some() { fail MOVED } }
     let d = try part(s, "database")
     let who = match a[0] { "serve" => "server", "keep" => "keeper", _ => "owner" }
     let account = try part(d, who)
@@ -40,9 +43,8 @@ fn main() -> ! uses io, net, clock, env, random, fs {
     to.plain = host == "127.0.0.1" or d.get("plain") == Option.Some(json.Json.Bool(true))
     if a[0] == "prepare" { return print("{try postgres.open(to, fn(db) -> Int! = store.prepare(db, try said(try part(d, "server"), "name"), try said(try part(d, "keeper"), "name")))} new steps") }
     if a[0] == "keep" {
-        let k = s.get("keep_days").otherwise(json.Json.Null)
-        let times = store.Times { evidence: days(k, "evidence", 30), words: days(k, "conversations", 365), addresses: days(k, "addresses", 30) }
-        let gone = try postgres.open(to, fn(db) = store.keep(db, times))
+        let addresses = days(s.get("keep_days").otherwise(json.Json.Null), "addresses", 30)
+        let gone = try postgres.open(to, fn(db) = store.keep(db, addresses))
         return print("deleted {gone.evidence} files, {gone.words} conversations and {gone.addresses} addresses")
     }
     if a[0] == "deletions" {
@@ -89,7 +91,7 @@ fn serve(s: json.Json, i: json.Json, at: store.Place, to: postgres.Server) -> ! 
         try store.ready(db, at)
         try store.safe(db)
         try guesses.in_memory(guesses.rules(), fn(guard) = signin.open(who, fn(identity) = tasks.share(0, fn(uploads) -> ! {
-            let site = web.Site { db: db, identity: identity, at: at, files: uploads, proxy: s.get("proxy") == Option.Some(json.Json.Bool(true)), outside: s.get("outside") == Option.Some(json.Json.Bool(true)), guard: guard }
+            let site = web.Site { db: db, identity: identity, at: at, files: uploads, proxy: s.get("proxy") == Option.Some(json.Json.Bool(true)), guard: guard }
             if not try store.is_set_up(db) { try set_up(site, how) }
             if net.stopping() { return }
             try net.listen(how.place, fn(l) -> ! {
@@ -134,6 +136,7 @@ fn set_up(site: web.Site, how: http.Server) -> ! uses io, net, clock, random {
 const SET_UP = "it is set up"
 fn trouble(why: Text) uses io { print_error("trouble: {why}") }
 
+const MOVED = "`outside`, `keep_days.evidence` and `keep_days.conversations` are chosen in Support Desk now; take them out of the settings"
 fn part(j: json.Json, name: Text) -> json.Json! = j.get(name).or_fail("`{name}` is missing in the settings")
 fn said(j: json.Json, name: Text) -> Text! = report.text_in(j, name).or_fail("`{name}` is missing in the settings")
 fn names(j: json.Json, name: Text) -> List[Text]! {

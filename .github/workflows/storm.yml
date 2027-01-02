@@ -1,0 +1,37 @@
+name: Storm
+# Hours of random requests to the running server. Start it by hand before a stage of the roadmap ends, and after a large change.
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long
+        type: number
+        default: 300
+permissions:
+  contents: read
+jobs:
+  storm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: GoreeCloud/codi
+          ref: 0f03a911c69045cd4f27bd482b629e548ef9cbe9
+          path: build/codi
+          persist-credentials: false
+      - run: cargo build --release --locked --manifest-path build/codi/Cargo.toml
+      - name: PostgreSQL 18
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -yq postgresql-18
+      - run: build/codi/target/release/codi build server/main.codi -o build/support
+      - env:
+          MINUTES: ${{ inputs.minutes }}
+          PROOF_POSTGRES: /usr/lib/postgresql/18/bin
+        run: python3 server/storm.py build/support "$MINUTES"
